@@ -141,6 +141,7 @@ uint32 FZoneGraphBuilder::CalculateCombinedShapeHash(const AZoneGraphData& ZoneG
 
 void FZoneGraphBuilder::BuildAll(const TArray<AZoneGraphData*>& AllZoneGraphData, const bool bForceRebuild)
 {
+	UE_LOG(LogTemp, Log, TEXT("FZoneGraphBuilder::BuildAll() from Liu"));
 	BuildData.Reset();
 
 	bSkipHashCheck = bSkipHashCheck || bForceRebuild;

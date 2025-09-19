@@ -129,6 +129,8 @@ private:
 	void OnSetInControlPoint(float NewValue, ETextCommit::Type CommitInfo, int32 Axis);
 	void OnSetOutControlPoint(float NewValue, ETextCommit::Type CommitInfo, int32 Axis);
 	void OnSetRotationRoll(float NewValue, ETextCommit::Type CommitInfo);
+	
+	FText GetLaneNumText() const;
 	FText GetPointType() const;
 	void OnPointTypeChange(FZoneShapePointType NewType);
 	TSharedRef<SWidget> OnGetPointTypeContent() const;
@@ -423,7 +425,56 @@ void FZoneShapePointDetails::GenerateChildContent(IDetailChildrenBuilder& Childr
 				.Font(IDetailLayoutBuilder::GetDetailFont())
 			]
 		];
+
+
+	//Slots
+	ChildrenBuilder.AddCustomRow(LOCTEXT("LaneNum", "Lane Number"))
+		.Visibility(TAttribute<EVisibility>(this, &FZoneShapePointDetails::IsLaneProfileVisible))
+		.NameContent()
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+				.Text(LOCTEXT("LaneNum", "Lane Number"))
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+		]
+		.ValueContent()
+		.MinDesiredWidth(250.0f)
+		.MaxDesiredWidth(250.0f)
+		[
+			SNew(STextBlock)
+				.Text(this, &FZoneShapePointDetails::GetLaneNumText)
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+		];
 }
+FText FZoneShapePointDetails::GetLaneNumText() const
+{
+	if (!ShapeComp || !LaneProfile.Value.IsSet())
+	{
+		return LOCTEXT("Invalid", "Invalid");
+	}
+
+	const uint8 LaneProfileIndex = LaneProfile.Value.Get(FZoneShapePoint::InheritLaneProfile);
+
+
+	const UZoneGraphSettings* ZoneGraphSettings = GetDefault<UZoneGraphSettings>();
+	TConstArrayView<FZoneLaneProfileRef> PerPointLaneProfiles = ShapeComp->GetPerPointLaneProfiles();
+
+	UE_LOG(LogTemp, Warning, TEXT("LaneProfileIndex: %d, PerPointLaneProfiles.Num(): %d"), LaneProfileIndex, PerPointLaneProfiles.Num());
+	if (ensure(LaneProfileIndex < PerPointLaneProfiles.Num()))
+	{
+		const FZoneLaneProfileRef& ProfileRef = PerPointLaneProfiles[LaneProfileIndex];
+		if (const FZoneLaneProfile* Profile = ZoneGraphSettings->GetLaneProfileByRef(ProfileRef))
+		{
+			
+			return FText::AsNumber(Profile->Lanes.Num()/2); // œ‘ æ LaneNum
+		}
+	}
+
+	return LOCTEXT("InvalidProfile", "Invalid Profile");
+}
+
+
 
 void FZoneShapePointDetails::Tick(float DeltaTime)
 {

@@ -9,6 +9,31 @@
 
 ZONEGRAPH_API DECLARE_LOG_CATEGORY_EXTERN(LogZoneGraph, Warning, All);
 
+
+
+//Slot Types
+UENUM(BlueprintType)
+enum class FZoneLaneSlotType :uint8
+{
+
+	Straight = 0,
+	LeftTurn = 1,
+	RightTurn = 2,
+	StraightRight = 3,
+	StraightLeft = 4,
+};
+
+//SlotTypesArray
+USTRUCT(BlueprintType)
+struct ZONEGRAPH_API FZoneLaneSlotTypesArray
+{
+	GENERATED_BODY()
+	UPROPERTY(Category = Lane, EditAnywhere, BlueprintReadOnly)
+	TArray<FZoneLaneSlotType> LaneSlots;
+};
+
+
+
 USTRUCT()
 struct ZONEGRAPH_API FZoneHandle
 {

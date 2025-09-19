@@ -173,6 +173,11 @@ public:
 	uint32 GetShapeHash() const;
 #endif
 
+public:
+	UPROPERTY(Category = Zone, EditAnywhere, BlueprintReadWrite)
+	TArray<FZoneLaneSlotTypesArray> SlotTypes;
+
+
 private:
 
 	/** Common lane template for whole shape */
@@ -206,6 +211,7 @@ private:
 	/** Connectors for other shapes (not stored, these are refreshed from points). */
 	UPROPERTY(Transient)
 	TArray<FZoneShapeConnector> ShapeConnectors;
+
 
 	/** Array of connections matching ShapeConnectors (not stored, these are refreshed from connectors). */
 	UPROPERTY(Transient)
