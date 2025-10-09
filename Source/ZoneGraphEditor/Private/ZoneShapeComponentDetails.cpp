@@ -460,7 +460,7 @@ FText FZoneShapePointDetails::GetLaneNumText() const
 	const UZoneGraphSettings* ZoneGraphSettings = GetDefault<UZoneGraphSettings>();
 	TConstArrayView<FZoneLaneProfileRef> PerPointLaneProfiles = ShapeComp->GetPerPointLaneProfiles();
 
-	UE_LOG(LogTemp, Warning, TEXT("LaneProfileIndex: %d, PerPointLaneProfiles.Num(): %d"), LaneProfileIndex, PerPointLaneProfiles.Num());
+	//UE_LOG(LogTemp, Warning, TEXT("LaneProfileIndex: %d, PerPointLaneProfiles.Num(): %d"), LaneProfileIndex, PerPointLaneProfiles.Num());
 	if (ensure(LaneProfileIndex < PerPointLaneProfiles.Num()))
 	{
 		const FZoneLaneProfileRef& ProfileRef = PerPointLaneProfiles[LaneProfileIndex];
