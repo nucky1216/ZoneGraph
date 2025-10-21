@@ -76,4 +76,5 @@ ZONEGRAPH_API bool FindOverlappingLanes(const FZoneGraphStorage& Storage, const 
 /**  Find sections of lanes fully overlapping (including lane width) in ZoneGraph Storage. */
 ZONEGRAPH_API bool FindLaneOverlaps(const FZoneGraphStorage& Storage, const FVector& Center, const float Radius, const FZoneGraphTagFilter TagFilter, TArray<FZoneGraphLaneSection>& OutLaneSections);
 
+ZONEGRAPH_API bool FindNearestLanesBySeg(const FZoneGraphStorage& Storage,const TArray<FVector>& Seg,float Height,const FZoneGraphTagFilter& TagFilter,TArray<int32>& LaneIndice,TArray<TTuple<float,float>>& StartEnd);
 } // UE::ZoneGraph::Query
