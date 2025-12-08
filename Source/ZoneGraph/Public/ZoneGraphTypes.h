@@ -21,6 +21,8 @@ enum class FZoneLaneSlotType :uint8
 	RightTurn = 2,
 	StraightRight = 3,
 	StraightLeft = 4,
+	LeftRight = 5,
+	StrLeftRight = 6
 };
 
 //SlotTypesArray

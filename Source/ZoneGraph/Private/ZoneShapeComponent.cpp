@@ -41,7 +41,11 @@ UZoneShapeComponent::UZoneShapeComponent(const FObjectInitializer& ObjectInitial
 			LaneProfile = *NewLaneProfile;
 		}
 	}
+
+
 #endif
+
+
 }
 
 void UZoneShapeComponent::OnRegister()
@@ -571,6 +575,121 @@ void UZoneShapeComponent::ClearPerPointLaneProfiles()
 }
 
 #if WITH_EDITOR
+void UZoneShapeComponent::InitialSlotTypes()
+{
+	if (ShapeType == FZoneShapeType::Polygon)
+	{
+		SlotTypes.Empty();
+
+		const UZoneGraphSettings* ZoneGraphSettings = GetDefault<UZoneGraphSettings>();
+		UE_LOG(LogTemp, Log, TEXT("Points Num:%d"), Points.Num());
+		
+		TArray<FColor> Colors = { FColor::Blue,FColor::Red,FColor::Green,FColor::White };
+		for (const auto& Point : Points)
+		{
+			const TArray<FZoneLaneProfile>& LaneProfiles = ZoneGraphSettings->GetLaneProfiles();
+
+			const FZoneLaneProfile* PointLaneProfile = ZoneGraphSettings->GetLaneProfileByID(LaneProfile.ID);
+			if (Point.LaneProfile != FZoneShapePoint::InheritLaneProfile)
+			{
+				PointLaneProfile=&ZoneGraphSettings->GetLaneProfiles()[Point.LaneProfile];
+			}
+			FZoneLaneSlotTypesArray& SlotTypeArray=SlotTypes.AddDefaulted_GetRef();
+			SlotTypeArray.LaneSlots.Reset();
+			
+			for (auto Lane : PointLaneProfile->Lanes)
+			{
+
+				if (Lane.Direction == EZoneLaneDirection::Forward)
+				{
+					SlotTypeArray.LaneSlots.Add(FZoneLaneSlotType::Straight);
+				}
+				
+			}
+		}
+		UE_LOG(LogTemp, Log, TEXT("SlotTypes Num:%d"), SlotTypes.Num());
+		if (SlotTypes.Num() == 4)
+		{
+			for(int32 i=0;i<SlotTypes.Num();i++)
+			{
+				DrawDebugPoint(GetWorld(), this->GetOwner()->GetActorTransform().TransformPosition(Points[i].Position) + FVector(0, 0, 200), 10.0f, Colors[i % Colors.Num()], true, 100.0f);
+
+				int32 LaneNum = SlotTypes[i].LaneSlots.Num();
+				UE_LOG(LogTemp, Log, TEXT("LaneSlots Num:%d"), LaneNum);
+				switch (LaneNum)
+				{
+					case 1:
+						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::StrLeftRight;
+						break;
+					case 2:
+						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::StraightRight;
+						SlotTypes[i].LaneSlots[1] = FZoneLaneSlotType::StraightLeft;
+						break;
+					case 3:
+						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::StraightRight;
+						SlotTypes[i].LaneSlots[2] = FZoneLaneSlotType::LeftTurn;
+						break;
+					default:
+						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::RightTurn;
+						SlotTypes[i].LaneSlots[LaneNum-1] = FZoneLaneSlotType::LeftTurn;
+				}
+			}
+		}
+		else if (SlotTypes.Num() == 3)
+		{
+			for (int32 i = 0; i < SlotTypes.Num(); i++)
+			{
+				DrawDebugPoint(GetWorld(),this->GetOwner()->GetActorTransform().TransformPosition(Points[i].Position) + FVector(0, 0, 200), 10.0f, Colors[i%Colors.Num()], true, 100.0f);
+				const FZoneShapePoint& Point = Points[i];
+				const FZoneShapePoint& NeibourPoint1 = Points[(i + 1) % Points.Num()], NeibourPoint2 = Points[(i + 2) % Points.Num()];
+
+				FVector CurFoward =	Point.Rotation.RotateVector(FVector::ForwardVector),
+						Forwoard1 =	NeibourPoint1.Rotation.RotateVector(FVector::ForwardVector),
+						Forward2  =	NeibourPoint2.Rotation.RotateVector(FVector::ForwardVector);
+				float Dot1 = FVector::DotProduct(CurFoward, Forwoard1);
+				float Dot2 = FVector::DotProduct(CurFoward, Forward2);
+
+				uint8 EntryType = 0; //0: NonelySide, 1: NonelySide at Right 2: NonelySide at Left
+				if (Dot1 < -0.75f)
+					EntryType = 1;
+				else if(Dot2 < -0.75f)
+					EntryType = 2;
+				else 
+					EntryType = 0;
+
+				int32 LaneNum = SlotTypes[i].LaneSlots.Num();
+				switch (LaneNum)
+				{
+				case 1:
+					if(EntryType==0)
+						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::LeftRight;
+					else if(EntryType==1)
+						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::StraightRight;
+					else
+						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::StraightLeft;
+					break;
+				default:
+					if (EntryType == 0)
+					{
+						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::RightTurn;
+						for(int32 j=1;j<LaneNum;j++)
+						{
+							SlotTypes[i].LaneSlots[j] = FZoneLaneSlotType::LeftTurn;
+						}
+					}
+					else if (EntryType == 1)
+					{
+						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::RightTurn;
+					}
+					else
+					{
+						SlotTypes[i].LaneSlots[LaneNum-1] = FZoneLaneSlotType::LeftTurn;
+					}
+				}
+			}
+		}
+	}
+}
 uint32 UZoneShapeComponent::GetShapeHash() const
 {
 	FZoneGraphObjectCRC32 Archive;
