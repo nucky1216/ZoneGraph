@@ -168,12 +168,14 @@ public:
 	UFUNCTION(Category = Zone, BlueprintCallable)
 	void SetPolygonRoutingType(const EZoneShapePolygonRoutingType NewType) { PolygonRoutingType = NewType; }
 
-	UFUNCTION(Category=Zone,CallInEditor,BlueprintCallable)
-	void InitialSlotTypes();
+
 
 #if WITH_EDITOR
 	/** @return Hash value of the shape data. Can be used to determine if the shape has changed. */
 	uint32 GetShapeHash() const;
+
+	UFUNCTION(Category = Zone, CallInEditor, BlueprintCallable)
+	void InitialSlotTypes();
 #endif
 
 public:
