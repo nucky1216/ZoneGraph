@@ -125,6 +125,9 @@ private:
 	TOptional<float> GetOutControlPointY() const { return OutControlPoint.Y; }
 	TOptional<float> GetOutControlPointZ() const { return OutControlPoint.Z; }
 	TOptional<float> GetRotationRoll() const { return RotationRoll.Value; }
+
+	//TOptional<FZoneLaneSlotTypesArray> GetSlotTypes() const { return SlotTypes.Value; }
+
 	void OnSetPosition(float NewValue, ETextCommit::Type CommitInfo, int32 Axis);
 	void OnSetInControlPoint(float NewValue, ETextCommit::Type CommitInfo, int32 Axis);
 	void OnSetOutControlPoint(float NewValue, ETextCommit::Type CommitInfo, int32 Axis);
@@ -161,6 +164,8 @@ private:
 	TSharedValue<uint8> LaneProfile;
 	TSharedValue<bool> ReverseLaneProfile;
 	TSharedValue<int32> LaneConnectionRestrictions;
+
+	//TSharedValue<FZoneLaneSlotTypesArray> SlotTypes;
 	int32 LanePointCount;
 
 	TSharedPtr<FZoneShapeComponentVisualizer> ShapeCompVisualizer;
@@ -511,6 +516,7 @@ void FZoneShapePointDetails::UpdateValues()
 	if (ShapeComp)
 	{
 		TConstArrayView<FZoneShapePoint> ShapePoints = ShapeComp->GetPoints();
+		TConstArrayView< FZoneLaneSlotTypesArray> SlotTypesArray = ShapeComp->SlotTypes;
 
 		LanePointCount = 0;
 		for (int32 Index : SelectedPoints)
@@ -531,6 +537,7 @@ void FZoneShapePointDetails::UpdateValues()
 				}
 				ReverseLaneProfile.Add(Point.bReverseLaneProfile);
 				LaneConnectionRestrictions.Add(int32(Point.LaneConnectionRestrictions));
+			//	SlotTypes.Add(SlotTypesArray[Index]);
 			}
 		}
 	}
