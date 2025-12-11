@@ -585,24 +585,33 @@ void UZoneShapeComponent::InitialSlotTypes()
 		UE_LOG(LogTemp, Log, TEXT("Points Num:%d"), Points.Num());
 		
 		TArray<FColor> Colors = { FColor::Blue,FColor::Red,FColor::Green,FColor::White };
+		int32 index = 0;
+		TArray<FZoneLaneProfile> LaneProfilesArray;
+		GetPolygonLaneProfiles(LaneProfilesArray);
 		for (const auto& Point : Points)
 		{
-			const TArray<FZoneLaneProfile>& LaneProfiles = ZoneGraphSettings->GetLaneProfiles();
+			const FZoneLaneProfile& CurLaneProfile = LaneProfilesArray[index++];
+			const FZoneLaneProfile* PointLaneProfile = ZoneGraphSettings->GetLaneProfileByID(CurLaneProfile.ID);
 
-			const FZoneLaneProfile* PointLaneProfile = ZoneGraphSettings->GetLaneProfileByID(LaneProfile.ID);
-			if (Point.LaneProfile != FZoneShapePoint::InheritLaneProfile)
+			if(!PointLaneProfile)
 			{
-				PointLaneProfile=&ZoneGraphSettings->GetLaneProfiles()[Point.LaneProfile];
+				UE_LOG(LogTemp, Warning, TEXT("Cannot find LaneProfile ID:%d,name:%s"), CurLaneProfile.ID, *CurLaneProfile.Name.ToString());
+				continue;
 			}
+			UE_LOG(LogTemp, Log, TEXT("Use PerPoint LaneProfile ID:%d as name:%s"), Point.LaneProfile, *PointLaneProfile->Name.ToString());
 			FZoneLaneSlotTypesArray& SlotTypeArray=SlotTypes.AddDefaulted_GetRef();
 			SlotTypeArray.LaneSlots.Reset();
-			
+			UE_LOG(LogTemp, Log, TEXT("Lane Num:%d"), PointLaneProfile->Lanes.Num());
 			for (auto Lane : PointLaneProfile->Lanes)
 			{
 
 				if (Lane.Direction == EZoneLaneDirection::Forward)
 				{
-					SlotTypeArray.LaneSlots.Add(FZoneLaneSlotType::Straight);
+					FSlotInfor SlotInfo;
+					SlotInfo.TangentScale = 1.0;
+					SlotInfo.Type = FZoneLaneSlotType::Straight;
+
+					SlotTypeArray.LaneSlots.Add(SlotInfo);
 				}
 				
 			}
@@ -619,19 +628,19 @@ void UZoneShapeComponent::InitialSlotTypes()
 				switch (LaneNum)
 				{
 					case 1:
-						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::StrLeftRight;
+						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::StrLeftRight;
 						break;
 					case 2:
-						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::StraightRight;
-						SlotTypes[i].LaneSlots[1] = FZoneLaneSlotType::StraightLeft;
+						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::StraightRight;
+						SlotTypes[i].LaneSlots[1].Type = FZoneLaneSlotType::StraightLeft;
 						break;
 					case 3:
-						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::StraightRight;
-						SlotTypes[i].LaneSlots[2] = FZoneLaneSlotType::LeftTurn;
+						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::StraightRight;
+						SlotTypes[i].LaneSlots[2].Type = FZoneLaneSlotType::LeftTurn;
 						break;
 					default:
-						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::RightTurn;
-						SlotTypes[i].LaneSlots[LaneNum-1] = FZoneLaneSlotType::LeftTurn;
+						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::RightTurn;
+						SlotTypes[i].LaneSlots[LaneNum-1].Type = FZoneLaneSlotType::LeftTurn;
 				}
 			}
 		}
@@ -662,28 +671,28 @@ void UZoneShapeComponent::InitialSlotTypes()
 				{
 				case 1:
 					if(EntryType==0)
-						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::LeftRight;
+						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::LeftRight;
 					else if(EntryType==1)
-						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::StraightRight;
+						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::StraightRight;
 					else
-						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::StraightLeft;
+						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::StraightLeft;
 					break;
 				default:
 					if (EntryType == 0)
 					{
-						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::RightTurn;
+						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::RightTurn;
 						for(int32 j=1;j<LaneNum;j++)
 						{
-							SlotTypes[i].LaneSlots[j] = FZoneLaneSlotType::LeftTurn;
+							SlotTypes[i].LaneSlots[j].Type = FZoneLaneSlotType::LeftTurn;
 						}
 					}
 					else if (EntryType == 1)
 					{
-						SlotTypes[i].LaneSlots[0] = FZoneLaneSlotType::RightTurn;
+						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::RightTurn;
 					}
 					else
 					{
-						SlotTypes[i].LaneSlots[LaneNum-1] = FZoneLaneSlotType::LeftTurn;
+						SlotTypes[i].LaneSlots[LaneNum-1].Type = FZoneLaneSlotType::LeftTurn;
 					}
 				}
 			}

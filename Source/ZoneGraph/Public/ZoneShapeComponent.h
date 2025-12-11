@@ -164,6 +164,8 @@ public:
 	/** @return Polygon routing type */
 	EZoneShapePolygonRoutingType GetPolygonRoutingType() const { return PolygonRoutingType; }
 
+	TArray<FZoneLaneSlotTypesArray> GetPolySlotTypes() const { return SlotTypes; }
+
 	/** Sets the polygon routing type. */
 	UFUNCTION(Category = Zone, BlueprintCallable)
 	void SetPolygonRoutingType(const EZoneShapePolygonRoutingType NewType) { PolygonRoutingType = NewType; }

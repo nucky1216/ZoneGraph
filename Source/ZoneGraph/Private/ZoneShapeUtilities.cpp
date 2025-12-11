@@ -8,9 +8,9 @@
 
 namespace UE::ZoneGraph::Debug {
 
-	bool bRemoveOverlap = true;
+	bool bRemoveOverlap = false;
 	bool bRemoveSameDestination = true;
-	bool bFillEmptyDestination = true;
+	bool bFillEmptyDestination = false;
 
 	FAutoConsoleVariableRef VarsGeneration[] = {
 		FAutoConsoleVariableRef(TEXT("ai.debug.zonegraph.generation.RemoveOverlap"), bRemoveOverlap, TEXT("Remove Overlapping lanes.")),
@@ -1018,11 +1018,86 @@ struct FLaneConnectionSlot
 struct FLaneConnectionCandidate
 {
 	FLaneConnectionCandidate() = default;
-	FLaneConnectionCandidate(const int32 InSourceSlot, const int32 InDestSlot, const FZoneGraphTagMask InTagMask) : SourceSlot(InSourceSlot), DestSlot(InDestSlot), TagMask(InTagMask) {}
+	FLaneConnectionCandidate(const int32 InSourceSlot, const int32 InDestSlot, const FZoneGraphTagMask InTagMask,const FSlotInfor InSlotInfor) : SourceSlot(InSourceSlot), DestSlot(InDestSlot), TagMask(InTagMask),SlotInfo(InSlotInfor) {}
 	int32 SourceSlot = 0;
 	int32 DestSlot = 0;
+	FSlotInfor SlotInfo;
 	FZoneGraphTagMask TagMask;
 };
+
+static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneConnectionSlot& DestSlot,const FZoneLaneSlotType& SlotType)
+{
+	//=================================================================
+	float TurnThresholdAngle = 25.f;
+	const float TurnThresholdAngleCos = FMath::Cos(FMath::DegreesToRadians(TurnThresholdAngle));
+
+	FVector DirToDest = (DestSlot.Position - SourceSlot.Position).GetSafeNormal();
+	const bool bIsTurning = FVector::DotProduct(SourceSlot.Forward, DirToDest) < TurnThresholdAngleCos;
+
+	// Use closest point on dest so that lane profile widths do not affect direction.
+	const FVector SourceSide = FVector::CrossProduct(SourceSlot.Forward, SourceSlot.Up);
+	const bool bIsLeftTurn = FVector::DotProduct(SourceSide, DirToDest) > 0.0f;
+	const bool bIsTurnAround = (SourceSlot.EntryID == DestSlot.EntryID);
+
+
+bool bFilterd = false;
+	switch (SlotType)
+	{
+	case FZoneLaneSlotType::LeftRight:
+	case FZoneLaneSlotType::LeftTurn:
+	case FZoneLaneSlotType::RightTurn:
+		if (!bIsTurning)
+			bFilterd=true;
+		if (SlotType == FZoneLaneSlotType::LeftTurn && !bIsLeftTurn)
+			bFilterd = true;
+		if (SlotType == FZoneLaneSlotType::RightTurn && bIsLeftTurn)
+			bFilterd = true;
+		if (bIsTurnAround)
+			bFilterd = true;
+		break;
+	case FZoneLaneSlotType::Straight:
+		if (bIsTurning)
+			bFilterd = true;
+		if (bIsTurnAround)
+			bFilterd = true;
+		break;
+	case FZoneLaneSlotType::StraightLeft:
+		if (bIsTurning&&!bIsLeftTurn)
+			bFilterd = true;
+		if (bIsTurnAround)
+			bFilterd = true;
+		break;
+	case FZoneLaneSlotType::StraightRight:
+		if (bIsTurning && bIsLeftTurn)
+			bFilterd = true;
+		if (bIsTurnAround)
+			bFilterd = true;
+		break;
+
+	case FZoneLaneSlotType::TurnAround:
+		if (!bIsTurnAround)
+			bFilterd = true;
+		break;
+	case FZoneLaneSlotType::LeftTurnAround:
+
+		if (!bIsLeftTurn)
+			bFilterd = true;
+		if(!bIsTurning)
+			bFilterd = true;
+		break;
+	}
+	//debug
+	//if (SourceSlot.PointIndex == 0)
+	//{
+	//	UE_LOG(LogTemp, Log, TEXT("Source Index:%d, EntryID:%d,PointIndex:%d SlotType:%s"), SourceSlot.Index, SourceSlot.EntryID, SourceSlot.PointIndex, *SlotTypeToString(SlotType));
+	//	UE_LOG(LogTemp, Log, TEXT("== Dest   Index:%d, EntryID:%d,PointIndex:%d"), DestSlot.Index, DestSlot.EntryID, DestSlot.PointIndex);
+	//	UE_LOG(LogTemp, Log, TEXT("==== bIsTurning:%d bIsLeftTurn:%d bIsTurnAround:%d"), bIsTurning, bIsLeftTurn, bIsTurnAround);
+	//	UE_LOG(LogTemp, Log, TEXT("**************************** bFilterd:%d **********************************"),bFilterd);
+	//}
+	return bFilterd;
+	//=================================================================
+}
+
 
 static bool CalcDestinationSide(TConstArrayView<FLaneConnectionSlot> SourceSlots, TConstArrayView<FLaneConnectionSlot> DestSlots)
 {
@@ -1044,7 +1119,7 @@ static int32 FitRange(const int32 RangeFirst, const int32 RangeNum, const int32 
 	return First;
 }
 
-static void AddOrUpdateConnection(TArray<FLaneConnectionCandidate>& Candidates, const int32 SourceSlot, const int32 DestSlot, const FZoneGraphTag Tag)
+static void AddOrUpdateConnection(TArray<FLaneConnectionCandidate>& Candidates, const int32 SourceSlot, const int32 DestSlot, const FZoneGraphTag Tag,FSlotInfor SlotInfo)
 {
 	FLaneConnectionCandidate* Cand = Candidates.FindByPredicate([SourceSlot, DestSlot](const FLaneConnectionCandidate& Cand) -> bool { return Cand.SourceSlot == SourceSlot&& Cand.DestSlot == DestSlot; });
 	if (Cand != nullptr)
@@ -1053,11 +1128,12 @@ static void AddOrUpdateConnection(TArray<FLaneConnectionCandidate>& Candidates, 
 	}
 	else
 	{
-		Candidates.Add(FLaneConnectionCandidate(SourceSlot, DestSlot, FZoneGraphTagMask(Tag)));
+		Candidates.Add(FLaneConnectionCandidate(SourceSlot, DestSlot, FZoneGraphTagMask(Tag), SlotInfo));
 	}
+	//UE_LOG(LogTemp, Log, TEXT("   -> Connection SourceSlotIndex:%d to DestSlotIndex:%d"), SourceSlot, DestSlot);
 }
 	
-static void AppendLaneConnectionCandidates(TArray<FLaneConnectionCandidate>& Candidates, TConstArrayView<FLaneConnectionSlot> SourceSlots, TConstArrayView<FLaneConnectionSlot> DestSlots,
+static void AppendLaneConnectionCandidates(TArray<FLaneConnectionCandidate>& Candidates,const FZoneLaneSlotTypesArray& SlotTypes, TConstArrayView<FLaneConnectionSlot> SourceSlots, TConstArrayView<FLaneConnectionSlot> DestSlots,
 										   const FZoneGraphTag Tag, const int32 MainDestPointIndex)
 {
 	const int32 SourceNum = SourceSlots.Num();
@@ -1081,7 +1157,11 @@ static void AppendLaneConnectionCandidates(TArray<FLaneConnectionCandidate>& Can
 		const int32 DestIdx = CalcDestinationSide(SourceSlots, DestSlots) ? (DestNum - 1) : 0;
 
 		// If a connection exists, we'll just update the tags, otherwise create new.
-		AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag);
+		FSlotInfor SlotInfo;
+		SlotInfo.Type = FZoneLaneSlotType::Straight;
+		SlotInfo.TangentScale = 1.0f;
+		AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotInfo);
+
 
 		return;
 	}
@@ -1096,52 +1176,100 @@ static void AppendLaneConnectionCandidates(TArray<FLaneConnectionCandidate>& Can
 			const int32 SourceIdx = i;
 			const int32 DestIdx = BestDestLaneIndex;
 
-			AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag);
+			FSlotInfor SlotInfo;
+			SlotInfo.Type = FZoneLaneSlotType::Straight;
+			SlotInfo.TangentScale = 1.0f;
+			AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotInfo);
+		
 		}
 		
 		return;
 	}
 
 	const bool bOneLanePerDestination = EnumHasAnyFlags(ConnectionRestrictions, EZoneShapeLaneConnectionRestrictions::OneLanePerDestination);
-
-	if (SourceNum < DestNum)
+	if (1)
 	{
-		const int32 BestLaneIndex = CalcDestinationSide(SourceSlots, DestSlots) ? (DestNum - 1) : 0;
-
-		// Distribute the lanes symmetrically around that best lane.
-		const int32 FirstIndex = FitRange(BestLaneIndex - SourceNum/2, SourceNum, DestNum);
-
-		for (int32 i = 0; i < DestNum; i++)
+		for (int32 SourceIdx = 0; SourceIdx < SourceNum; SourceIdx++)
 		{
-			const int32 SourceIdxUnClamped = i - FirstIndex;
-			if (bOneLanePerDestination && (SourceIdxUnClamped < 0 || SourceIdxUnClamped >= SourceNum))
+			for (int32 DestIdx = 0; DestIdx < DestNum; DestIdx++)
 			{
-				continue;
-			}
+				const FLaneConnectionSlot& SourceSlot = SourceSlots[SourceIdx];
+				FSlotInfor SlotInfo;
+				
+				if (SourceSlot.Index< SlotTypes.LaneSlots.Num() )
+				{					
+					const FLaneConnectionSlot& DestSlot = DestSlots[DestIdx];
+					SlotInfo = SlotTypes.LaneSlots[SourceSlot.Index];
 
-			const int32 SourceIdx = FMath::Clamp(SourceIdxUnClamped, 0, SourceNum - 1);
-			const int32 DestIdx = i;
-			
-			AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag);
+					if (ConnectionFilter(SourceSlot, DestSlot, SlotInfo.Type))
+						continue;
+				}
+
+				AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotInfo);
+			}
 		}
 	}
 	else
 	{
-		const int32 BestLaneIndex = CalcDestinationSide(SourceSlots, DestSlots) ? 0 : (SourceNum - 1);
-
-		// Distribute the lanes symmetrically around that best lane.
-		const int32 FirstIndex = FitRange(BestLaneIndex - DestNum/2, DestNum, SourceNum);
-		
-		for (int32 i = 0; i < SourceNum; i++)
+		if (SourceNum < DestNum)
 		{
-			const int32 SourceIdx = i;
-			const int32 DestIdx = FMath::Clamp(i - FirstIndex, 0, DestNum - 1);
-			
-			AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag);
+			const int32 BestLaneIndex = CalcDestinationSide(SourceSlots, DestSlots) ? (DestNum - 1) : 0;
+
+			// Distribute the lanes symmetrically around that best lane.
+			const int32 FirstIndex = FitRange(BestLaneIndex - SourceNum / 2, SourceNum, DestNum);
+
+			for (int32 i = 0; i < DestNum; i++)
+			{
+				const int32 SourceIdxUnClamped = i - FirstIndex;
+				if (bOneLanePerDestination && (SourceIdxUnClamped < 0 || SourceIdxUnClamped >= SourceNum))
+				{
+					continue;
+				}
+
+				const int32 SourceIdx = FMath::Clamp(SourceIdxUnClamped, 0, SourceNum - 1);
+				const int32 DestIdx = i;
+
+				const FLaneConnectionSlot& SourceSlot = SourceSlots[SourceIdx];
+				if (SlotTypes.LaneSlots.Num() != 0)
+				{
+
+					const FLaneConnectionSlot& DestSlot = DestSlots[DestIdx];
+
+
+					if (SourceSlot.Index < SlotTypes.LaneSlots.Num() && ConnectionFilter(SourceSlot, DestSlot, SlotTypes.LaneSlots[SourceSlot.Index].Type))
+						continue;
+				}
+
+				AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotTypes.LaneSlots[SourceSlot.Index]);
+			}
+		}
+		else
+		{
+			const int32 BestLaneIndex = CalcDestinationSide(SourceSlots, DestSlots) ? 0 : (SourceNum - 1);
+
+			// Distribute the lanes symmetrically around that best lane.
+			const int32 FirstIndex = FitRange(BestLaneIndex - DestNum / 2, DestNum, SourceNum);
+
+			for (int32 i = 0; i < SourceNum; i++)
+			{
+				const int32 SourceIdx = i;
+				const int32 DestIdx = FMath::Clamp(i - FirstIndex, 0, DestNum - 1);
+
+				const FLaneConnectionSlot& SourceSlot = SourceSlots[SourceIdx];
+				if (SlotTypes.LaneSlots.Num() != 0)
+				{
+					
+					const FLaneConnectionSlot& DestSlot = DestSlots[DestIdx];
+
+					if (SourceSlot.Index < SlotTypes.LaneSlots.Num() && ConnectionFilter(SourceSlot, DestSlot, SlotTypes.LaneSlots[SourceSlot.Index].Type))
+						continue;
+				}
+
+				AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotTypes.LaneSlots[SourceSlot.Index]);
+			}
 		}
 	}
 }
-
 static float GetLaneCompatibilityScore(const FZoneLaneProfile& ProfileA, const FZoneLaneProfile& ProfileB)
 {
 	// Profiles are the same, return full score.
@@ -1200,7 +1328,7 @@ struct FConnectionEntry
 	const int32 IncomingConnections;
 };
 
-static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayView<FConnectionEntry> Destinations,
+static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayView<FConnectionEntry> Destinations, const FZoneLaneSlotTypesArray SlotTypes,
 									const EZoneShapePolygonRoutingType RoutingType, const FZoneGraphTagMask ZoneTags, const FZoneGraphBuildSettings& BuildSettings, const FMatrix& LocalToWorld,
 									FZoneGraphStorage& OutZoneStorage, TArray<FZoneShapeLaneInternalLink>& OutInternalLinks)
 {
@@ -1357,6 +1485,41 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 
 	DestSlotRanges.Add(DestSlots.Num());
 
+	//=================================================================
+	//Add TurnAround Dest Slots
+	SourceWidth = 0.0f;
+	for (int32 i = 0; i < Source.Profile.Lanes.Num(); i++)
+	{
+		const FZoneLaneDesc& SourceLaneDesc = Source.Profile.Lanes[i];
+
+		// Connect only potentially outgoing lanes
+		if (SourceLaneDesc.Direction == EZoneLaneDirection::Backward)
+		{
+			// Calculates position of the lane on the source segment.
+			const float SourcePositionFrac = (SourceWidth + SourceLaneDesc.Width * 0.5f) / SourceTotalWidth;
+			const FVector SourceLanePosition = FMath::Lerp(SourceLaneRight, SourceLaneLeft, SourcePositionFrac);
+
+			FLaneConnectionSlot& Slot = DestSlots.AddDefaulted_GetRef();
+			Slot.Position = SourceLanePosition;
+			Slot.Forward = SourceForward;
+			Slot.Up = SourceUp;
+			Slot.LaneDesc = SourceLaneDesc;
+			Slot.Index = DestSlots.Num() - 1;
+			Slot.EntryID = Source.EntryID;
+			Slot.PointIndex = MainDestPointIndex;
+			Slot.Profile = &Source.Profile;
+			Slot.DistanceFromProfileEdge = FMath::Lerp(0.0f, SourceTotalWidth, SourcePositionFrac);
+			Slot.DistanceFromFarProfileEdge = SourceTotalWidth - Slot.DistanceFromProfileEdge;
+			Slot.InnerTurningRadius = Source.Point.InnerTurnRadius;
+
+			UsedTags = UsedTags | SourceLaneDesc.Tags;
+		}
+		SourceWidth += SourceLaneDesc.Width;
+	}
+	DestSlotRanges.Add(DestSlots.Num());
+	//=================================================================
+
+
 	// Tags that are relevant to connecting lanes.
 	UsedTags = UsedTags & BuildSettings.LaneConnectionMask;
 
@@ -1401,7 +1564,7 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 
 			if (TagSourceSlots.Num() > 0 && TagDestSlots.Num() > 0)
 			{
-				AppendLaneConnectionCandidates(Candidates, TagSourceSlots, TagDestSlots, Tag, MainDestPointIndex);
+				AppendLaneConnectionCandidates(Candidates, SlotTypes, TagSourceSlots, TagDestSlots,  Tag, MainDestPointIndex);
 			}
 		}
 	}
@@ -1606,7 +1769,13 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 			}
 			if (NearestSourceSlot != INDEX_NONE)
 			{
-				Candidates.Add(FLaneConnectionCandidate(NearestSourceSlot, DestSlotIdx, NearestSlotTags));
+				FSlotInfor SlotInfo;
+				//TODO: Get Real Infor from Source Slot
+				SlotInfo.Type = FZoneLaneSlotType::Straight;
+				SlotInfo.TangentScale = 1.0f;
+				//SourceSlots[NearestSourceSlot].EntryID
+
+				Candidates.Add(FLaneConnectionCandidate(NearestSourceSlot, DestSlotIdx, NearestSlotTags, SlotInfo));
 			}
 		}
 	}
@@ -1644,7 +1813,7 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 		if (RoutingType == EZoneShapePolygonRoutingType::Bezier)
 		{
 			// Calculate Bezier curve connecting the source and destination.
-			const float TangentLength = FVector::Distance(SourceSlot.Position, DestSlot.Position) / 3.0f;
+			const float TangentLength = FVector::Distance(SourceSlot.Position, DestSlot.Position) / 3.0f* Cand.SlotInfo.TangentScale;
 			const FVector SourceControlPoint = SourceSlot.Position + SourceSlot.Forward * TangentLength;
 			const FVector DestControlPoint = DestSlot.Position + DestSlot.Forward * TangentLength;
 
@@ -1718,526 +1887,6 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 	}
 }
 
-//------------------------------------------------------------------------------
-// Custom version to avoid re-calculating source slots for each destination set.
-static void BuildLanesBetweenPoints(const FConnectionEntry& Source, const FZoneLaneSlotTypesArray SlotTypes,TConstArrayView<FConnectionEntry> Destinations,
-	const EZoneShapePolygonRoutingType RoutingType, const FZoneGraphTagMask ZoneTags, const FZoneGraphBuildSettings& BuildSettings, const FMatrix& LocalToWorld,
-	FZoneGraphStorage& OutZoneStorage, TArray<FZoneShapeLaneInternalLink>& OutInternalLinks)
-{
-	const float LaneConnectionAngle = BuildSettings.LaneConnectionAngle;
-	const float MaxConnectionAngleCos = FMath::Cos(FMath::DegreesToRadians(LaneConnectionAngle));
-	const float TurnThresholdAngleCos = FMath::Cos(FMath::DegreesToRadians(BuildSettings.TurnThresholdAngle));
-
-	const float SourceTotalWidth = Source.Profile.GetLanesTotalWidth();
-
-	// Transform the lane segments into world space, and calculate forward vectors pointing into the shape.
-	const FVector SourcePosition = LocalToWorld.TransformPosition(Source.Point.Position);
-	const FVector SourceLaneLeft = LocalToWorld.TransformPosition(Source.Point.GetLaneProfileLeft());
-	const FVector SourceLaneRight = LocalToWorld.TransformPosition(Source.Point.GetLaneProfileRight());
-	const FVector SourceForward = LocalToWorld.TransformVector(Source.Point.Rotation.RotateVector(FVector::ForwardVector));
-	const FVector SourceUp = LocalToWorld.TransformVector(Source.Point.Rotation.RotateVector(FVector::UpVector));
-
-	FZoneGraphTagMask UsedTags = FZoneGraphTagMask::None;
-
-	// Calculate potential source slots
-	TArray<FLaneConnectionSlot> SourceSlots;
-
-	float SourceWidth = 0.0f;
-	for (int32 i = 0; i < Source.Profile.Lanes.Num(); i++)
-	{
-		const FZoneLaneDesc& SourceLaneDesc = Source.Profile.Lanes[i];
-
-		// Connect only potentially outgoing lanes
-		if (SourceLaneDesc.Direction == EZoneLaneDirection::Forward)
-		{
-			// Calculates position of the lane on the source segment.
-			const float SourcePositionFrac = (SourceWidth + SourceLaneDesc.Width * 0.5f) / SourceTotalWidth;
-			const FVector SourceLanePosition = FMath::Lerp(SourceLaneRight, SourceLaneLeft, SourcePositionFrac);
-
-			FLaneConnectionSlot& Slot = SourceSlots.AddDefaulted_GetRef();
-			Slot.Position = SourceLanePosition;
-			Slot.Forward = SourceForward;
-			Slot.Up = SourceUp;
-			Slot.LaneDesc = SourceLaneDesc;
-			Slot.Index = SourceSlots.Num() - 1;
-			Slot.EntryID = Source.EntryID;
-			Slot.Profile = &Source.Profile;
-			Slot.DistanceFromProfileEdge = FMath::Lerp(0.0f, SourceTotalWidth, SourcePositionFrac);
-			Slot.DistanceFromFarProfileEdge = SourceTotalWidth - Slot.DistanceFromProfileEdge;
-			Slot.InnerTurningRadius = Source.Point.InnerTurnRadius;
-
-			UsedTags = UsedTags | SourceLaneDesc.Tags;
-		}
-		SourceWidth += SourceLaneDesc.Width;
-	}
-
-	// Calculate potential destination slots.
-	// Destinations are reversed so that source and destination arrays run in same direction.
-	TArray<FLaneConnectionSlot> DestSlots;
-	TArray<int32> DestSlotRanges;	// Slot ranges per point
-
-	int32 MainDestPointIndex = 0;
-	float MainDestScore = 0;
-
-	for (int32 PointIndex = Destinations.Num() - 1; PointIndex >= 0; PointIndex--)
-	{
-		const FConnectionEntry& Dest = Destinations[PointIndex];
-		const FZoneShapePoint& DestPoint = Dest.Point;
-		const FZoneLaneProfile& DestLaneProfile = Dest.Profile;
-
-		const float DestTotalWidth = DestLaneProfile.GetLanesTotalWidth();
-
-		const FVector DestLaneLeft = LocalToWorld.TransformPosition(DestPoint.GetLaneProfileLeft());
-		const FVector DestLaneRight = LocalToWorld.TransformPosition(DestPoint.GetLaneProfileRight());
-		const FVector DestForward = LocalToWorld.TransformVector(DestPoint.Rotation.RotateVector(FVector::ForwardVector));
-		const FVector DestUp = LocalToWorld.TransformVector(DestPoint.Rotation.RotateVector(FVector::UpVector));
-
-		// Prune connections based on extreme angles.
-		if (FVector::DotProduct(SourceForward, -DestForward) < MaxConnectionAngleCos)
-		{
-			continue;
-		}
-
-		const FVector ClosestDestPoint = FMath::ClosestPointOnSegment(SourcePosition, DestLaneLeft, DestLaneRight);
-		const FVector DirToDest = (ClosestDestPoint - SourcePosition).GetSafeNormal();
-
-		const bool bHasOneDestination = Destinations.Num() == 1;
-
-		const EZoneShapeLaneConnectionRestrictions RestrictionsFromRules = BuildSettings.GetConnectionRestrictions(ZoneTags, Source.Profile, Source.OutgoingConnections,
-			Dest.Profile, Dest.IncomingConnections);
-
-		const EZoneShapeLaneConnectionRestrictions Restrictions = Source.Point.GetLaneConnectionRestrictions() | RestrictionsFromRules;
-
-		// Discard destination that would result in left or right turns.
-		if (EnumHasAnyFlags(Restrictions, EZoneShapeLaneConnectionRestrictions::NoLeftTurn | EZoneShapeLaneConnectionRestrictions::NoRightTurn))
-		{
-			const bool bRemoveLeft = EnumHasAnyFlags(Restrictions, EZoneShapeLaneConnectionRestrictions::NoLeftTurn);
-			const bool bRemoveRight = EnumHasAnyFlags(Restrictions, EZoneShapeLaneConnectionRestrictions::NoRightTurn);
-
-			// Use closest point on dest so that lane profile widths do not affect direction.
-			const FVector SourceSide = FVector::CrossProduct(SourceForward, SourceUp);
-
-			const bool bIsTurning = FVector::DotProduct(SourceForward, DirToDest) < TurnThresholdAngleCos;
-			const bool bIsLeftTurn = FVector::DotProduct(SourceSide, DirToDest) > 0.0f;
-			if (bIsTurning)
-			{
-				const bool bSkip = bIsLeftTurn ? bRemoveLeft : bRemoveRight;
-				if (bSkip)
-				{
-					continue;
-				}
-			}
-		}
-
-
-		// Keep track of the main connection.
-		float Score = GetLaneCompatibilityScore(Source.Profile, Dest.Profile);
-		if (FMath::IsNearlyEqual(Score, MainDestScore))
-		{
-			Score = FVector::DotProduct(SourceForward, DirToDest);
-		}
-		if (Score > MainDestScore)
-		{
-			MainDestScore = Score;
-			MainDestPointIndex = PointIndex;
-		}
-
-		DestSlotRanges.Add(DestSlots.Num());
-
-		float DestWidth = DestTotalWidth;
-		for (int32 i = DestLaneProfile.Lanes.Num() - 1; i >= 0; i--)
-		{
-			const FZoneLaneDesc& DestLaneDesc = DestLaneProfile.Lanes[i];
-
-			DestWidth -= DestLaneDesc.Width; // Decrement before use so that DestWidth has same meaning as in the source loop above.
-
-			if (DestLaneDesc.Direction == EZoneLaneDirection::Backward)
-			{
-				// Calculates position of the lane on the destination segment.
-				const float DestPositionFrac = (DestWidth + DestLaneDesc.Width * 0.5f) / DestTotalWidth;
-				const FVector DestLanePosition = FMath::Lerp(DestLaneRight, DestLaneLeft, DestPositionFrac);
-
-				FLaneConnectionSlot& Slot = DestSlots.AddDefaulted_GetRef();
-				Slot.Position = DestLanePosition;
-				Slot.Forward = DestForward;
-				Slot.Up = DestUp;
-				Slot.LaneDesc = DestLaneDesc;
-				Slot.Index = DestSlots.Num() - 1;
-				Slot.PointIndex = PointIndex;
-				Slot.EntryID = Dest.EntryID;
-				Slot.Profile = &DestLaneProfile;
-				Slot.Restrictions = Restrictions;
-				Slot.DistanceFromProfileEdge = FMath::Lerp(0.0f, DestTotalWidth, DestPositionFrac);
-				Slot.DistanceFromFarProfileEdge = DestTotalWidth - Slot.DistanceFromProfileEdge;
-				Slot.InnerTurningRadius = Dest.Point.InnerTurnRadius;
-
-				UsedTags = UsedTags | DestLaneDesc.Tags;
-			}
-		}
-	}
-
-	DestSlotRanges.Add(DestSlots.Num());
-
-	// Tags that are relevant to connecting lanes.
-	UsedTags = UsedTags & BuildSettings.LaneConnectionMask;
-
-	// Connect lanes the source to each destination at a time.
-	TArray<FLaneConnectionSlot> TagSourceSlots;
-	TArray<FLaneConnectionSlot> TagDestSlots;
-	TArray<EZoneShapeLaneConnectionRestrictions> ConnectionRestrictions;
-	TArray<FLaneConnectionCandidate> Candidates;
-
-	for (int32 i = 0; i < DestSlotRanges.Num() - 1; i++)
-	{
-		const int32 DestSlotsBegin = DestSlotRanges[i];
-		const int32 DestSlotsEnd = DestSlotRanges[i + 1];
-		for (uint8 TagIndex = 0; TagIndex < uint8(EZoneGraphTags::MaxTags); TagIndex++)
-		{
-			FZoneGraphTag Tag = FZoneGraphTag(TagIndex);
-			if (!UsedTags.Contains(Tag))
-			{
-				continue;
-			}
-
-			// Collect slots that have the current flag set.
-			TagSourceSlots.Reset();
-			for (const FLaneConnectionSlot& Slot : SourceSlots)
-			{
-				if (Slot.LaneDesc.Tags.Contains(Tag))
-				{
-					TagSourceSlots.Add(Slot);
-				}
-			}
-			TagDestSlots.Reset();
-			ConnectionRestrictions.Reset();
-			for (int32 j = DestSlotsBegin; j < DestSlotsEnd; j++)
-			{
-				const FLaneConnectionSlot& Slot = DestSlots[j];
-				if (Slot.LaneDesc.Tags.Contains(Tag))
-				{
-					const FConnectionEntry& Dest = Destinations[Slot.PointIndex];
-					TagDestSlots.Add(Slot);
-				}
-			}
-
-			if (TagSourceSlots.Num() > 0 && TagDestSlots.Num() > 0)
-			{
-				AppendLaneConnectionCandidates(Candidates, TagSourceSlots, TagDestSlots, Tag, MainDestPointIndex);
-			}
-		}
-	}
-
-	// Remove overlapping lanes.
-	// AppendLaneConnectionCandidates() sees only source and one destination at a time.
-	// This code removes any overlapping lanes and handles cases such as 4-lane entry might connect to two 2-lane exits.
-	if (UE::ZoneGraph::Debug::bRemoveOverlap)
-	{
-		for (int32 Index = 0; Index < Candidates.Num() - 1; Index++)
-		{
-			const FLaneConnectionCandidate& Cand = Candidates[Index];
-			for (int32 NextIndex = Index + 1; NextIndex < Candidates.Num(); NextIndex++)
-			{
-				const FLaneConnectionCandidate& NextCand = Candidates[NextIndex];
-				if ((Cand.SourceSlot < NextCand.SourceSlot && Cand.DestSlot > NextCand.DestSlot) ||
-					(Cand.SourceSlot > NextCand.SourceSlot && Cand.DestSlot < NextCand.DestSlot))
-				{
-					const FLaneConnectionSlot& SourceSlot = SourceSlots[Cand.SourceSlot];
-					const FLaneConnectionSlot& DestSlot = DestSlots[Cand.DestSlot];
-					const FLaneConnectionSlot& NextSourceSlot = SourceSlots[NextCand.SourceSlot];
-					const FLaneConnectionSlot& NextDestSlot = DestSlots[NextCand.DestSlot];
-
-					float Score = GetLaneCompatibilityScore(*SourceSlot.Profile, *DestSlot.Profile);
-					float NextScore = GetLaneCompatibilityScore(*NextSourceSlot.Profile, *NextDestSlot.Profile);
-
-					if (FMath::IsNearlyEqual(Score, NextScore))
-					{
-						const FVector Dir = (DestSlot.Position - SourceSlot.Position).GetSafeNormal();
-						const FVector NextDir = (NextDestSlot.Position - NextSourceSlot.Position).GetSafeNormal();
-						Score = FVector::DotProduct(SourceSlot.Forward, Dir);
-						NextScore = FVector::DotProduct(NextSourceSlot.Forward, NextDir);
-					}
-
-					// Keep the link that is more straight.
-					if (Score > NextScore)
-					{
-						Candidates.RemoveAt(NextIndex);
-					}
-					else
-					{
-						Candidates.RemoveAt(Index);
-					}
-
-					Index--;
-					break;
-				}
-			}
-		}
-	}
-
-	// Remove lanes that that connect to same destination as other lanes
-	// This reduces the number of merging lanes when there are multiple destinations.
-	if (UE::ZoneGraph::Debug::bRemoveSameDestination)
-	{
-		TArray<int32> SourceConnectionCount;
-		TArray<int32> DestConnectionCount;
-		SourceConnectionCount.SetNumZeroed(SourceSlots.Num());
-		DestConnectionCount.SetNumZeroed(DestSlots.Num());
-		for (const FLaneConnectionCandidate& Cand : Candidates)
-		{
-			SourceConnectionCount[Cand.SourceSlot]++;
-			DestConnectionCount[Cand.DestSlot]++;
-		}
-
-		for (int32 Index = 0; Index < Candidates.Num() - 1; Index++)
-		{
-			const FLaneConnectionCandidate& Cand = Candidates[Index];
-			for (int32 NextIndex = Index + 1; NextIndex < Candidates.Num(); NextIndex++)
-			{
-				const FLaneConnectionCandidate& NextCand = Candidates[NextIndex];
-
-				if ((SourceConnectionCount[Cand.SourceSlot] == 1 && SourceConnectionCount[NextCand.SourceSlot] == 1)
-					|| (DestConnectionCount[Cand.DestSlot] == 1 && DestConnectionCount[NextCand.DestSlot] == 1))
-				{
-					// Both source slots have only connection, do not remove the last one.
-					continue;
-				}
-
-				// Remove lanes to same destination
-				if (Cand.DestSlot == NextCand.DestSlot)
-				{
-					if (SourceConnectionCount[Cand.SourceSlot] == 1 && SourceConnectionCount[NextCand.SourceSlot] > 1)
-					{
-						// "Cand" cannot be removed since it would leave source unconnected.
-						SourceConnectionCount[NextCand.SourceSlot]--;
-						DestConnectionCount[NextCand.DestSlot]--;
-						Candidates.RemoveAt(NextIndex);
-					}
-					else if (SourceConnectionCount[NextCand.SourceSlot] == 1 && SourceConnectionCount[Cand.SourceSlot] > 1)
-					{
-						// "NextCand" cannot be removed since it would leave source unconnected.
-						SourceConnectionCount[Cand.SourceSlot]--;
-						DestConnectionCount[Cand.DestSlot]--;
-						Candidates.RemoveAt(Index);
-					}
-					else if (DestConnectionCount[Cand.DestSlot] == 1 && DestConnectionCount[NextCand.DestSlot] > 1)
-					{
-						// "Cand" cannot be removed since it would leave dest unconnected.
-						SourceConnectionCount[NextCand.SourceSlot]--;
-						DestConnectionCount[NextCand.DestSlot]--;
-						Candidates.RemoveAt(NextIndex);
-					}
-					else if (DestConnectionCount[NextCand.DestSlot] == 1 && DestConnectionCount[Cand.DestSlot] > 1)
-					{
-						// "NextCand" cannot be removed since it would leave dest unconnected.
-						SourceConnectionCount[Cand.SourceSlot]--;
-						DestConnectionCount[Cand.DestSlot]--;
-						Candidates.RemoveAt(Index);
-					}
-					else
-					{
-						// Both connections can be removed, keep the link that is more straight.
-						const FLaneConnectionSlot& SourceSlot = SourceSlots[Cand.SourceSlot];
-						const FLaneConnectionSlot& DestSlot = DestSlots[Cand.DestSlot];
-						const FLaneConnectionSlot& NextSourceSlot = SourceSlots[NextCand.SourceSlot];
-						const FLaneConnectionSlot& NextDestSlot = DestSlots[NextCand.DestSlot];
-
-						// Favor to connect destinations that share the same lane profile as the source, if profiles are about as good match, favor straight connections. 
-						float Score = GetLaneCompatibilityScore(*SourceSlot.Profile, *DestSlot.Profile);
-						float NextScore = GetLaneCompatibilityScore(*NextSourceSlot.Profile, *NextDestSlot.Profile);
-						if (FMath::IsNearlyEqual(Score, NextScore))
-						{
-							const FVector Dir = (DestSlot.Position - SourceSlot.Position).GetSafeNormal();
-							const FVector NextDir = (NextDestSlot.Position - NextSourceSlot.Position).GetSafeNormal();
-							Score = FVector::DotProduct(SourceSlot.Forward, Dir);
-							NextScore = FVector::DotProduct(NextSourceSlot.Forward, NextDir);
-						}
-
-						if (Score > NextScore)
-						{
-							SourceConnectionCount[NextCand.SourceSlot]--;
-							DestConnectionCount[NextCand.DestSlot]--;
-							Candidates.RemoveAt(NextIndex);
-						}
-						else
-						{
-							SourceConnectionCount[Cand.SourceSlot]--;
-							DestConnectionCount[Cand.DestSlot]--;
-							Candidates.RemoveAt(Index);
-						}
-					}
-					Index--;
-					break;
-				}
-			}
-		}
-	}
-
-
-	if (UE::ZoneGraph::Debug::bFillEmptyDestination)
-	{
-		// Fill in empty destination connections if possible.
-		// This usually happens when overlaps are removed, and i can leave left or right turn destinations empty.
-		// In that case this code will duplicate near connections to connect the empty lanes.
-		TArray<int32> DestConnectionCount;
-		DestConnectionCount.SetNumZeroed(DestSlots.Num());
-		for (const FLaneConnectionCandidate& Cand : Candidates)
-		{
-			DestConnectionCount[Cand.DestSlot]++;
-		}
-
-		for (int32 DestSlotIdx = 0; DestSlotIdx < DestConnectionCount.Num(); DestSlotIdx++)
-		{
-			// Skip slots that are already connected.
-			if (DestConnectionCount[DestSlotIdx] > 0)
-			{
-				continue;
-			}
-
-			const FLaneConnectionSlot& DestSlot = DestSlots[DestSlotIdx];
-
-			const bool bMergeLanesToOneDestinationLane = EnumHasAnyFlags(DestSlot.Restrictions, EZoneShapeLaneConnectionRestrictions::MergeLanesToOneDestinationLane);
-			const bool bOneLanePerEntry = EnumHasAnyFlags(DestSlot.Restrictions, EZoneShapeLaneConnectionRestrictions::OneLanePerDestination);
-			if (bMergeLanesToOneDestinationLane || bOneLanePerEntry)
-			{
-				continue;
-			}
-
-			// Find nearest candidate that points to the same point index.
-			const int32 DestPointIndex = DestSlot.PointIndex;
-			const FZoneGraphTagMask DestTags = DestSlot.LaneDesc.Tags;
-			int32 NearestOffset = MAX_int32;
-			int32 NearestSourceSlot = INDEX_NONE;
-			FZoneGraphTagMask NearestSlotTags = FZoneGraphTagMask::None;
-			for (const FLaneConnectionCandidate& Cand : Candidates)
-			{
-				if (DestSlots[Cand.DestSlot].PointIndex == DestPointIndex)
-				{
-					const FZoneGraphTagMask SourceTags = SourceSlots[Cand.SourceSlot].LaneDesc.Tags;
-					if (SourceTags.ContainsAny(DestTags))
-					{
-						const int32 Offset = FMath::Abs(Cand.DestSlot - DestSlotIdx);
-						if (Offset < NearestOffset)
-						{
-							NearestOffset = Offset;
-							NearestSourceSlot = Cand.SourceSlot;
-							NearestSlotTags = SourceTags & DestTags;
-						}
-					}
-				}
-			}
-			if (NearestSourceSlot != INDEX_NONE)
-			{
-				Candidates.Add(FLaneConnectionCandidate(NearestSourceSlot, DestSlotIdx, NearestSlotTags));
-			}
-		}
-	}
-
-	// Sort candidates for lane adjacency. First by source index, then by destination index.
-	// Lane adjacency is not that obvious in polygons. With this sort we make sure that they are somewhat in order and that the whole set can be iterated over.
-	Candidates.Sort([](const FLaneConnectionCandidate& A, const FLaneConnectionCandidate& B) { return A.SourceSlot < B.SourceSlot || (A.SourceSlot == B.SourceSlot && A.DestSlot < B.DestSlot); });
-
-	// Create lanes from candidates.
-	const int32 NumLanes = Candidates.Num();
-	for (int32 i = 0; i < NumLanes; i++)
-	{
-		const FLaneConnectionCandidate& Cand = Candidates[i];
-		const FLaneConnectionSlot& SourceSlot = SourceSlots[Cand.SourceSlot];
-		const FLaneConnectionSlot& DestSlot = DestSlots[Cand.DestSlot];
-
-		// Add lane
-		// Note: Lane adjacency for polygons are calculated in ZoneGraphBuilder.
-		FZoneLaneData& Lane = OutZoneStorage.Lanes.AddDefaulted_GetRef();
-
-		// Store which inputs points (indicated as entry ID) corresponds to the lane start/end point.
-		Lane.StartEntryId = SourceSlot.EntryID;
-		Lane.EndEntryId = DestSlot.EntryID;
-
-		// Merge values from descriptors.
-		Lane.Width = SourceSlot.LaneDesc.Width; // Copy over source width, source and dest lane widths are the same.
-
-		// Separate the tags which are not part of the lane connection from the lane desc.
-		FZoneGraphTagMask LaneTags = SourceSlot.LaneDesc.Tags & ~BuildSettings.LaneConnectionMask;
-		// The candidate tags contains the tags that matched between source and target slot, merge with rest of the tags.
-		Lane.Tags = Cand.TagMask | LaneTags | ZoneTags;
-
-		Lane.PointsBegin = OutZoneStorage.LanePoints.Num();
-
-		if (RoutingType == EZoneShapePolygonRoutingType::Bezier)
-		{
-			// Calculate Bezier curve connecting the source and destination.
-			const float TangentLength = FVector::Distance(SourceSlot.Position, DestSlot.Position) / 3.0f;
-			const FVector SourceControlPoint = SourceSlot.Position + SourceSlot.Forward * TangentLength;
-			const FVector DestControlPoint = DestSlot.Position + DestSlot.Forward * TangentLength;
-
-			OutZoneStorage.LanePoints.Add(SourceSlot.Position); // Explicitly add the start point as tessellate omits the start point.
-			const float TessTolerance = BuildSettings.GetLaneTessellationTolerance(Lane.Tags);
-			UE::CubicBezier::Tessellate(OutZoneStorage.LanePoints, SourceSlot.Position, SourceControlPoint, DestControlPoint, DestSlot.Position, TessTolerance);
-		}
-		else // EZoneShapePolygonRoutingType::Arcs
-		{
-			// TODO: To make this more generic, we could first find a plane and project the points on it, instead of assuming XY plane. Or, handle the trajectory in 3D.
-			const float SourceRadiusCCW = SourceSlot.InnerTurningRadius + SourceSlot.DistanceFromProfileEdge;
-			const float SourceRadiusCW = SourceSlot.InnerTurningRadius + SourceSlot.DistanceFromFarProfileEdge;
-			const float DestRadiusCCW = DestSlot.InnerTurningRadius + DestSlot.DistanceFromFarProfileEdge;
-			const float DestRadiusCW = DestSlot.InnerTurningRadius + DestSlot.DistanceFromProfileEdge;
-			const float MinTurnRadius = FMath::Min(SourceSlot.InnerTurningRadius, DestSlot.InnerTurningRadius);
-
-			// End direction is reversed, because the slot forward vector points into the polygon, but the path calculation assumes movement direction.
-			FDubinsPath Path;
-			CalculateIntersectingOrDubinsPath(FVector2D(SourceSlot.Position), FVector2D(SourceSlot.Forward), SourceRadiusCCW, SourceRadiusCW,
-				FVector2D(DestSlot.Position), -FVector2D(DestSlot.Forward), DestRadiusCCW, DestRadiusCW,
-				MinTurnRadius, Path);
-
-			const float TessTolerance = BuildSettings.GetLaneTessellationTolerance(Lane.Tags);
-			TessellateDubinsPath(Path, OutZoneStorage.LanePoints, TessTolerance);
-
-			// Reconstruct height.
-			// TODO: We could use i.e. bezier curve to more smoothly vary the height.
-			const int32 NumPoints = OutZoneStorage.LanePoints.Num() - Lane.PointsBegin;
-			ensureMsgf(NumPoints > 1, TEXT("Arc lanes must have more than one point for height reconstruction."));
-			for (int32 PointIndex = 0; PointIndex < NumPoints; PointIndex++)
-			{
-				const float Alpha = (float)PointIndex / (float)(NumPoints - 1);
-				OutZoneStorage.LanePoints[Lane.PointsBegin + PointIndex].Z = FMath::Lerp(SourceSlot.Position.Z, DestSlot.Position.Z, Alpha);
-			}
-		}
-
-		Lane.PointsEnd = OutZoneStorage.LanePoints.Num();
-
-		// TODO: Consider templated version of UE::CubicBezier::Tessellate() which could handle this.
-		// Interpolate up vector for points
-		const int32 NumNewPoints = Lane.PointsEnd - Lane.PointsBegin;
-		TArrayView<FVector> NewPoints(&OutZoneStorage.LanePoints[Lane.PointsBegin], NumNewPoints);
-		TArray<float> TempProgression;
-		TempProgression.SetNum(NumNewPoints);
-
-		// Interpolate up vector for points
-		float TotalDist = 0;
-		for (int32 PointIndex = 0; PointIndex < NumNewPoints - 1; PointIndex++)
-		{
-			TempProgression[PointIndex] = TotalDist;
-			TotalDist += FVector::Dist(NewPoints[PointIndex], NewPoints[PointIndex + 1]);
-		}
-		TempProgression[TempProgression.Num() - 1] = TotalDist;
-
-		// Interpolate up axis
-		for (int32 PointIndex = 0; PointIndex < NumNewPoints; PointIndex++)
-		{
-			const float Alpha = TempProgression[PointIndex] / TotalDist;
-			const FVector WorldUp = FMath::Lerp(SourceSlot.Up, DestSlot.Up, Alpha).GetSafeNormal(); // TODO: quat/spherical interpolation?
-			OutZoneStorage.LaneUpVectors.Add(WorldUp);
-		}
-
-		// Calculate per point forward. 
-		OutZoneStorage.LaneTangentVectors.Add(SourceSlot.Forward);
-		for (int32 PointIndex = 1; PointIndex < NumNewPoints - 1; PointIndex++)
-		{
-			const FVector WorldTangent = (NewPoints[PointIndex + 1] - NewPoints[PointIndex - 1]).GetSafeNormal();
-			OutZoneStorage.LaneTangentVectors.Add(WorldTangent);
-		}
-		OutZoneStorage.LaneTangentVectors.Add(-DestSlot.Forward);
-	}
-}
 float GetPolygonBoundaryTessellationTolerance(TConstArrayView<FZoneLaneProfile> LaneProfiles, const FZoneGraphTagMask ZoneTags, const FZoneGraphBuildSettings& BuildSettings)
 {
 	float TessTolerance = MAX_flt;
@@ -2249,7 +1898,7 @@ float GetPolygonBoundaryTessellationTolerance(TConstArrayView<FZoneLaneProfile> 
 	return TessTolerance;
 }
 
-void TessellatePolygonShape(TConstArrayView<FZoneShapePoint> Points, const EZoneShapePolygonRoutingType RoutingType, TConstArrayView<FZoneLaneProfile> LaneProfiles, const FZoneGraphTagMask ZoneTags, const FMatrix& LocalToWorld,
+void TessellatePolygonShape(TConstArrayView<FZoneShapePoint> Points, TArray<FZoneLaneSlotTypesArray> SlotTypes,const EZoneShapePolygonRoutingType RoutingType, TConstArrayView<FZoneLaneProfile> LaneProfiles, const FZoneGraphTagMask ZoneTags, const FMatrix& LocalToWorld,
 							FZoneGraphStorage& OutZoneStorage, TArray<FZoneShapeLaneInternalLink>& OutInternalLinks)
 {
 	const UZoneGraphSettings* ZoneGraphSettings = GetDefault<UZoneGraphSettings>();
@@ -2340,128 +1989,19 @@ void TessellatePolygonShape(TConstArrayView<FZoneShapePoint> Points, const EZone
 
 			Destinations.Emplace(DestPoint, DestLaneProfile, (uint16)DestIdx, OutgoingConnections[DestIdx], IncomingConnections[DestIdx]);
 		}
-		// Connect source to destinations.
-		BuildLanesBetweenPoints(FConnectionEntry(SourcePoint, SourceLaneProfile, SourceIdx, OutgoingConnections[SourceIdx], IncomingConnections[SourceIdx]),
-								Destinations, RoutingType, ZoneTags, BuildSettings, LocalToWorld, OutZoneStorage, OutInternalLinks);
-	}
 
-	Zone.LanesEnd = OutZoneStorage.Lanes.Num();
-
-	// Apply zone index
-	for (int32 i = Zone.LanesBegin; i < Zone.LanesEnd; i++)
-	{
-		OutZoneStorage.Lanes[i].ZoneIndex = ZoneIndex;
-	}
-
-	// Calculate progression distance along lanes.
-	OutZoneStorage.LanePointProgressions.AddZeroed(OutZoneStorage.LanePoints.Num() - OutZoneStorage.LanePointProgressions.Num());
-	for (int32 i = Zone.LanesBegin; i < Zone.LanesEnd; i++)
-	{
-		const FZoneLaneData& Lane = OutZoneStorage.Lanes[i];
-		CalculateLaneProgression(OutZoneStorage.LanePoints, Lane.PointsBegin, Lane.PointsEnd, OutZoneStorage.LanePointProgressions);
-	}
-
-	// Calculate zone bounding box, all lanes are assumed to be inside the boundary
-	Zone.Bounds.Init();
-	for (int32 i = Zone.BoundaryPointsBegin; i < Zone.BoundaryPointsEnd; i++)
-	{
-		Zone.Bounds += OutZoneStorage.BoundaryPoints[i];
-	}
-}
-//Custom API functions
-ZONEGRAPH_API void TessellatePolygonShape(TConstArrayView<FZoneShapePoint> Points, TArray<FZoneLaneSlotTypesArray> SlotTypes, const EZoneShapePolygonRoutingType RoutingType, TConstArrayView<FZoneLaneProfile> LaneProfiles, const FZoneGraphTagMask ZoneTags, const FMatrix& LocalToWorld, FZoneGraphStorage& OutZoneStorage, TArray<FZoneShapeLaneInternalLink>& OutInternalLinks)
-{
-	const UZoneGraphSettings* ZoneGraphSettings = GetDefault<UZoneGraphSettings>();
-	check(ZoneGraphSettings);
-	const FZoneGraphBuildSettings& BuildSettings = ZoneGraphSettings->GetBuildSettings();
-
-	const int32 ZoneIndex = OutZoneStorage.Zones.Num();
-	FZoneData& Zone = OutZoneStorage.Zones.AddDefaulted_GetRef();
-	Zone.Tags = ZoneTags;
-
-	const float BoundaryTessTolerance = GetPolygonBoundaryTessellationTolerance(LaneProfiles, ZoneTags, BuildSettings);
-
-	const bool bClosedShape = true;
-
-	// Flatten spline segments to points.
-	TArray<FShapePoint> CurvePoints;
-	FlattenSplineSegments(Points, bClosedShape, LocalToWorld, BoundaryTessTolerance, CurvePoints);
-
-	// Remove points which are too close to each other.
-	RemoveDegenerateSegments(CurvePoints, bClosedShape);
-
-	// Build boundary polygon
-	Zone.BoundaryPointsBegin = OutZoneStorage.BoundaryPoints.Num();
-	for (int32 i = 0; i < CurvePoints.Num(); i++)
-	{
-		OutZoneStorage.BoundaryPoints.Add(CurvePoints[i].Position);
-	}
-	Zone.BoundaryPointsEnd = OutZoneStorage.BoundaryPoints.Num();
-
-	// Build lanes
-
-	// Calculate over optimistic estimate how entried connect.
-	// TODO: make this more accurate, maybe cache the first part of BuildLanesBetweenPoints() before calculating actual lanes.
-	TArray<int32> OutgoingConnections;
-	TArray<int32> IncomingConnections;
-	OutgoingConnections.Init(0, Points.Num());
-	IncomingConnections.Init(0, Points.Num());
-
-	for (int32 SourceIdx = 0; SourceIdx < Points.Num(); SourceIdx++)
-	{
-		const FZoneShapePoint& SourcePoint = Points[SourceIdx];
-		const FZoneLaneProfile& SourceLaneProfile = LaneProfiles[SourceIdx];
-		if (SourcePoint.Type != FZoneShapePointType::LaneProfile)
+		FZoneLaneSlotTypesArray SlotsType;
+		if (SlotTypes.Num() != 0)
 		{
-			continue;
+			SlotsType = SlotTypes[SourceIdx];
+			
 		}
-		for (int32 j = 1; j < Points.Num(); j++)
-		{
-			const int DestIdx = (SourceIdx + j) % Points.Num();
-			const FZoneShapePoint& DestPoint = Points[DestIdx];
-			const FZoneLaneProfile& DestLaneProfile = LaneProfiles[DestIdx];
-			if (DestPoint.Type != FZoneShapePointType::LaneProfile)
-			{
-				continue;
-			}
-
-			if (CanConnectProfiles(SourceLaneProfile, DestLaneProfile))
-			{
-				OutgoingConnections[SourceIdx]++;
-				IncomingConnections[DestIdx]++;
-			}
-		}
-	}
-	// Connect each lane vertex to another lane vertex
-	Zone.LanesBegin = OutZoneStorage.Lanes.Num();
-
-	TArray<FConnectionEntry> Destinations;
-	check(Points.Num() <= (int32)MAX_uint16);
-	for (uint16 SourceIdx = 0; SourceIdx < Points.Num(); SourceIdx++)
-	{
-		const FZoneShapePoint& SourcePoint = Points[SourceIdx];
-		const FZoneLaneProfile& SourceLaneProfile = LaneProfiles[SourceIdx];
-		if (SourcePoint.Type != FZoneShapePointType::LaneProfile)
-		{
-			continue;
-		}
-		// Collect all potential destinations
-		Destinations.Reset();
-		for (uint16 j = 1; j < Points.Num(); j++)
-		{
-			const int DestIdx = (SourceIdx + j) % Points.Num();
-			const FZoneShapePoint& DestPoint = Points[DestIdx];
-			const FZoneLaneProfile& DestLaneProfile = LaneProfiles[DestIdx];
-			if (DestPoint.Type != FZoneShapePointType::LaneProfile)
-			{
-				continue;
-			}
-
-			Destinations.Emplace(DestPoint, DestLaneProfile, (uint16)DestIdx, OutgoingConnections[DestIdx], IncomingConnections[DestIdx]);
+		else {
+			UE_LOG(LogTemp, Warning, TEXT("Get Empty SlotTypes"));
 		}
 		// Connect source to destinations.
 		BuildLanesBetweenPoints(FConnectionEntry(SourcePoint, SourceLaneProfile, SourceIdx, OutgoingConnections[SourceIdx], IncomingConnections[SourceIdx]),
-			Destinations, RoutingType, ZoneTags, BuildSettings, LocalToWorld, OutZoneStorage, OutInternalLinks);
+								Destinations, SlotsType, RoutingType, ZoneTags, BuildSettings, LocalToWorld, OutZoneStorage, OutInternalLinks);
 	}
 
 	Zone.LanesEnd = OutZoneStorage.Lanes.Num();

@@ -437,9 +437,17 @@ void FZoneGraphBuilder::AppendShapeToZoneStorage(const UZoneShapeComponent& Shap
 				PolyLaneProfiles[i].ReverseLanes();
 			}
 		}
+		if (ShapeComp.SlotTypes.Num() != 0)
+		{
+			UE::ZoneShape::Utilities::TessellatePolygonShape(AdjustedPoints, ShapeComp.SlotTypes, ShapeComp.GetPolygonRoutingType(), PolyLaneProfiles, ShapeComp.GetTags(), LocalToWorld, OutZoneStorage, OutInternalLinks);
+		}
+		else {
+			;
+			UE_LOG(LogTemp, Log, TEXT("Get Empty SlotTypes from Shape:%s"), *ShapeComp.GetOwner()->GetName());
+			
+		}
 
-		UE::ZoneShape::Utilities::TessellatePolygonShape(AdjustedPoints, ShapeComp.GetPolygonRoutingType(), PolyLaneProfiles, ShapeComp.GetTags(), LocalToWorld, OutZoneStorage, OutInternalLinks);
-	}
+}
 	else
 	{
 		ensureMsgf(false, TEXT("Missing tessellation for shape type %d"), (int32)(ShapeComp.GetShapeType()));

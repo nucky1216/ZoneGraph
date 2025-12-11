@@ -22,7 +22,37 @@ enum class FZoneLaneSlotType :uint8
 	StraightRight = 3,
 	StraightLeft = 4,
 	LeftRight = 5,
-	StrLeftRight = 6
+	StrLeftRight = 6,
+	TurnAround=7,
+	LeftTurnAround=8
+};
+inline FString SlotTypeToString(FZoneLaneSlotType Value)
+{
+	switch (Value)
+	{
+	case FZoneLaneSlotType::Straight:        return TEXT("Straight");
+	case FZoneLaneSlotType::LeftTurn:        return TEXT("LeftTurn");
+	case FZoneLaneSlotType::RightTurn:       return TEXT("RightTurn");
+	case FZoneLaneSlotType::StraightRight:   return TEXT("StraightRight");
+	case FZoneLaneSlotType::StraightLeft:    return TEXT("StraightLeft");
+	case FZoneLaneSlotType::LeftRight:       return TEXT("LeftRight");
+	case FZoneLaneSlotType::StrLeftRight:    return TEXT("StrLeftRight");
+	case FZoneLaneSlotType::TurnAround:      return TEXT("TurnAround");
+	case FZoneLaneSlotType::LeftTurnAround:  return TEXT("LeftTurnAround");
+	default:                                 return TEXT("Unknown");
+	}
+}
+USTRUCT(BlueprintType)
+struct ZONEGRAPH_API FSlotInfor
+{
+	GENERATED_BODY()
+
+	UPROPERTY(Category = Lane, EditAnywhere)
+	FZoneLaneSlotType Type;
+
+	UPROPERTY(Category = Lane, EditAnywhere)
+	float TangentScale;
+
 };
 
 //SlotTypesArray
@@ -30,8 +60,8 @@ USTRUCT(BlueprintType)
 struct ZONEGRAPH_API FZoneLaneSlotTypesArray
 {
 	GENERATED_BODY()
-	UPROPERTY(Category = Lane, EditAnywhere, BlueprintReadOnly)
-	TArray<FZoneLaneSlotType> LaneSlots;
+	UPROPERTY(Category = Lane, EditAnywhere)
+	TArray<FSlotInfor> LaneSlots;
 };
 
 
