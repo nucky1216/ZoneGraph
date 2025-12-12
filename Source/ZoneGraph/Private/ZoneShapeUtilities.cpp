@@ -1025,7 +1025,7 @@ struct FLaneConnectionCandidate
 	FZoneGraphTagMask TagMask;
 };
 
-static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneConnectionSlot& DestSlot,const FZoneLaneSlotType& SlotType)
+static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneConnectionSlot& DestSlot, FSlotInfor& SlotInfo)
 {
 	//=================================================================
 	float TurnThresholdAngle = 25.f;
@@ -1038,9 +1038,27 @@ static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneC
 	const FVector SourceSide = FVector::CrossProduct(SourceSlot.Forward, SourceSlot.Up);
 	const bool bIsLeftTurn = FVector::DotProduct(SourceSide, DirToDest) > 0.0f;
 	const bool bIsTurnAround = (SourceSlot.EntryID == DestSlot.EntryID);
+	
+	FZoneLaneSlotType SlotType = SlotInfo.Type;
+
+	//Save Cur Connection Type into SlotInfo
+	if (!bIsTurning)
+	{
+		SlotInfo.Type = FZoneLaneSlotType::Straight;
+	}
+	else if (bIsTurnAround)
+	{
+		SlotInfo.Type = FZoneLaneSlotType::TurnAround;
+	}
+	else if (bIsLeftTurn)
+	{
+		SlotInfo.Type = FZoneLaneSlotType::LeftTurn;
+	}
+	else SlotInfo.Type = FZoneLaneSlotType::RightTurn;
 
 
-bool bFilterd = false;
+	bool bFilterd = false;
+
 	switch (SlotType)
 	{
 	case FZoneLaneSlotType::LeftRight:
@@ -1201,71 +1219,11 @@ static void AppendLaneConnectionCandidates(TArray<FLaneConnectionCandidate>& Can
 					const FLaneConnectionSlot& DestSlot = DestSlots[DestIdx];
 					SlotInfo = SlotTypes.LaneSlots[SourceSlot.Index];
 
-					if (ConnectionFilter(SourceSlot, DestSlot, SlotInfo.Type))
+					if (ConnectionFilter(SourceSlot, DestSlot, SlotInfo))
 						continue;
 				}
 
 				AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotInfo);
-			}
-		}
-	}
-	else
-	{
-		if (SourceNum < DestNum)
-		{
-			const int32 BestLaneIndex = CalcDestinationSide(SourceSlots, DestSlots) ? (DestNum - 1) : 0;
-
-			// Distribute the lanes symmetrically around that best lane.
-			const int32 FirstIndex = FitRange(BestLaneIndex - SourceNum / 2, SourceNum, DestNum);
-
-			for (int32 i = 0; i < DestNum; i++)
-			{
-				const int32 SourceIdxUnClamped = i - FirstIndex;
-				if (bOneLanePerDestination && (SourceIdxUnClamped < 0 || SourceIdxUnClamped >= SourceNum))
-				{
-					continue;
-				}
-
-				const int32 SourceIdx = FMath::Clamp(SourceIdxUnClamped, 0, SourceNum - 1);
-				const int32 DestIdx = i;
-
-				const FLaneConnectionSlot& SourceSlot = SourceSlots[SourceIdx];
-				if (SlotTypes.LaneSlots.Num() != 0)
-				{
-
-					const FLaneConnectionSlot& DestSlot = DestSlots[DestIdx];
-
-
-					if (SourceSlot.Index < SlotTypes.LaneSlots.Num() && ConnectionFilter(SourceSlot, DestSlot, SlotTypes.LaneSlots[SourceSlot.Index].Type))
-						continue;
-				}
-
-				AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotTypes.LaneSlots[SourceSlot.Index]);
-			}
-		}
-		else
-		{
-			const int32 BestLaneIndex = CalcDestinationSide(SourceSlots, DestSlots) ? 0 : (SourceNum - 1);
-
-			// Distribute the lanes symmetrically around that best lane.
-			const int32 FirstIndex = FitRange(BestLaneIndex - DestNum / 2, DestNum, SourceNum);
-
-			for (int32 i = 0; i < SourceNum; i++)
-			{
-				const int32 SourceIdx = i;
-				const int32 DestIdx = FMath::Clamp(i - FirstIndex, 0, DestNum - 1);
-
-				const FLaneConnectionSlot& SourceSlot = SourceSlots[SourceIdx];
-				if (SlotTypes.LaneSlots.Num() != 0)
-				{
-					
-					const FLaneConnectionSlot& DestSlot = DestSlots[DestIdx];
-
-					if (SourceSlot.Index < SlotTypes.LaneSlots.Num() && ConnectionFilter(SourceSlot, DestSlot, SlotTypes.LaneSlots[SourceSlot.Index].Type))
-						continue;
-				}
-
-				AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotTypes.LaneSlots[SourceSlot.Index]);
 			}
 		}
 	}
@@ -1779,6 +1737,44 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 			}
 		}
 	}
+
+	//Remove Lanes that connect to same destination as other destinations and keep the order to avoid for overlapping 
+	//Also Keep Alone Connect to same destionation
+	if (1)
+	{
+		TMultiMap<int32, int32> EntryDests;
+		for (int32 idx = 0; idx < DestSlots.Num(); idx++)
+		{
+			const FLaneConnectionSlot& Slot = DestSlots[idx];
+			EntryDests.Add(Slot.EntryID, Slot.Index);
+		}
+
+
+		TMultiMap<int32, FLaneConnectionCandidate> DestCands;
+		for (int32 idx = 0; idx < Candidates.Num(); idx++)
+		{
+			const FLaneConnectionCandidate& Cand = Candidates[idx];
+			DestCands.Add(Cand.DestSlot,Cand);
+		}
+
+		TArray<int32> EntryIDs;
+		EntryDests.GetKeys(EntryIDs);
+		for (const auto& EID : EntryIDs)
+		{
+			UE_LOG(LogTemp, Log, TEXT("Cur EntryID:%d"), EID);
+			TArray<int32> DestSlotIdxs;
+			EntryDests.MultiFind(EID, DestSlotIdxs,true);
+
+			int32 dbg_i = 0;
+			TArray<FColor> dbg_Cls = { FColor::Blue,FColor::Red,FColor::Green,FColor::White,FColor::Black };
+			for (auto idx : DestSlotIdxs)
+			{
+				UE_LOG(LogTemp, Log, TEXT("   -> Dest Slot Index:%d, i:%d,Postion:%s"), idx,dbg_i++,*DestSlots[idx].Position.ToString());
+			}
+		}
+
+	}
+
 
 	// Sort candidates for lane adjacency. First by source index, then by destination index.
 	// Lane adjacency is not that obvious in polygons. With this sort we make sure that they are somewhat in order and that the whole set can be iterated over.
