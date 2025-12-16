@@ -9,7 +9,7 @@
 namespace UE::ZoneGraph::Debug {
 
 	bool bRemoveOverlap = false;
-	bool bRemoveSameDestination = true;
+	bool bRemoveSameDestination = false;
 	bool bFillEmptyDestination = false;
 
 	FAutoConsoleVariableRef VarsGeneration[] = {
@@ -1738,6 +1738,10 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 		}
 	}
 
+	// Sort candidates for lane adjacency. First by source index, then by destination index.
+	// Lane adjacency is not that obvious in polygons. With this sort we make sure that they are somewhat in order and that the whole set can be iterated over.
+	Candidates.Sort([](const FLaneConnectionCandidate& A, const FLaneConnectionCandidate& B) { return A.SourceSlot < B.SourceSlot || (A.SourceSlot == B.SourceSlot && A.DestSlot < B.DestSlot); });
+
 	//Remove Lanes that connect to same destination as other destinations and keep the order to avoid for overlapping 
 	//Also Keep Alone Connect to same destionation
 	if (1)
@@ -1749,37 +1753,105 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 			EntryDests.Add(Slot.EntryID, Slot.Index);
 		}
 
-
+		//Add Typed Candidators into DestSlot Map
 		TMultiMap<int32, FLaneConnectionCandidate> DestCands;
 		for (int32 idx = 0; idx < Candidates.Num(); idx++)
 		{
 			const FLaneConnectionCandidate& Cand = Candidates[idx];
-			DestCands.Add(Cand.DestSlot,Cand);
+			DestCands.Add(Cand.DestSlot, Cand);
 		}
 
+		//Get Connection by Remap between Source and End
 		TArray<int32> EntryIDs;
 		EntryDests.GetKeys(EntryIDs);
+		TArray<TTuple<int32, int32>> RemapConnections;
+
 		for (const auto& EID : EntryIDs)
 		{
-			UE_LOG(LogTemp, Log, TEXT("Cur EntryID:%d"), EID);
+			//UE_LOG(LogTemp, Log, TEXT("Cur EntryID:%d"), EID);
 			TArray<int32> DestSlotIdxs;
-			EntryDests.MultiFind(EID, DestSlotIdxs,true);
+			EntryDests.MultiFind(EID, DestSlotIdxs, true);
 
-			int32 dbg_i = 0;
-			TArray<FColor> dbg_Cls = { FColor::Blue,FColor::Red,FColor::Green,FColor::White,FColor::Black };
-			for (auto idx : DestSlotIdxs)
+			int32 N = DestSlotIdxs.Num();
+
+			TArray<int32> TypedSourceSlotIdxs;
+			for (auto Idx : DestSlotIdxs)
 			{
-				UE_LOG(LogTemp, Log, TEXT("   -> Dest Slot Index:%d, i:%d,Postion:%s"), idx,dbg_i++,*DestSlots[idx].Position.ToString());
+				TArray<FLaneConnectionCandidate> Cands;
+				DestCands.MultiFind(Idx,Cands);
+
+				for (const auto& Cand : Cands)
+				{
+					TypedSourceSlotIdxs.AddUnique(Cand.SourceSlot);
+				}
+				//UE_LOG(LogTemp,Log,TEXT("Dest Idx:%d, Pos:%s"),Idx,*DestSlots[Idx].Position.ToString())
+			}
+			//UE_LOG(LogTemp, Log, TEXT("  Found Source Slots Num:%d"), TypedSourceSlotIdxs.Num());
+			if (TypedSourceSlotIdxs.Num() == 0)
+			{
+				continue;
+			}
+			
+			int M = TypedSourceSlotIdxs.Num();
+			//UE_LOG(LogTemp, Log, TEXT("M:%d,N:%d"), M, N);
+			Algo::Reverse(DestSlotIdxs);
+			if (M > N)
+			{
+				for (int32 i = 0; i < M; i++)
+				{
+					float StartIndexRatio0 = float(i) / M;
+					float StartIndexRatio1 = float(i + 1) / M;
+					int TargetStartIdx = FMath::FloorToInt(StartIndexRatio0 * N);
+					int TargetEndIdx = FMath::CeilToInt(StartIndexRatio1 * N)-1;
+
+					TargetStartIdx = FMath::Clamp(TargetStartIdx, 0, N - 1);
+					TargetEndIdx = FMath::Clamp(TargetEndIdx, 0, N - 1);
+
+					for(int32 j = TargetStartIdx; j <= TargetEndIdx; j++)
+					{
+						RemapConnections.Add(TTuple<int32, int32>(TypedSourceSlotIdxs[i], DestSlotIdxs[j]));
+					}
+
+				}
+			}
+			else
+			{
+				for (int32 j = 0; j < N; j++)
+				{
+					int32 StartIndex = FMath::FloorToInt(float(j) * M / N );
+					StartIndex = FMath::Clamp(StartIndex, 0, M - 1);
+
+					
+					RemapConnections.Add(TTuple<int32, int32>(TypedSourceSlotIdxs[StartIndex], DestSlotIdxs[j]));
+					//UE_LOG(LogTemp, Log, TEXT("  Remap Connection: SourceSlotIdx:%d, DestSlotIdx:%d"), StartIndex, j);
+				}
+			}
+				
+			
+			
+		}
+
+		for (int32 i = 0; i < Candidates.Num(); i++)
+		{
+			const FLaneConnectionCandidate& Cand = Candidates[i];
+			bool bRemoved = true;
+			for(auto RemapConn: RemapConnections)
+			{
+				if (Cand.SourceSlot == RemapConn.Get<0>() && Cand.DestSlot == RemapConn.Get<1>())
+				{
+					//Keep Connection
+					bRemoved = false;
+					break;
+				}
+			}
+			if (bRemoved)
+			{
+				Candidates.RemoveAt(i);
+				i--;
 			}
 		}
 
 	}
-
-
-	// Sort candidates for lane adjacency. First by source index, then by destination index.
-	// Lane adjacency is not that obvious in polygons. With this sort we make sure that they are somewhat in order and that the whole set can be iterated over.
-	Candidates.Sort([](const FLaneConnectionCandidate& A, const FLaneConnectionCandidate& B) { return A.SourceSlot < B.SourceSlot || (A.SourceSlot == B.SourceSlot && A.DestSlot < B.DestSlot); });
-
 	// Create lanes from candidates.
 	const int32 NumLanes = Candidates.Num();
 	for (int32 i = 0; i < NumLanes; i++)
