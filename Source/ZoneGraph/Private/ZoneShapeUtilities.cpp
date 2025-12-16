@@ -1021,8 +1021,8 @@ struct FLaneConnectionCandidate
 	FLaneConnectionCandidate(const int32 InSourceSlot, const int32 InDestSlot, const FZoneGraphTagMask InTagMask,const FSlotInfor InSlotInfor) : SourceSlot(InSourceSlot), DestSlot(InDestSlot), TagMask(InTagMask),SlotInfo(InSlotInfor) {}
 	int32 SourceSlot = 0;
 	int32 DestSlot = 0;
-	FSlotInfor SlotInfo;
 	FZoneGraphTagMask TagMask;
+	FSlotInfor SlotInfo;
 };
 
 static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneConnectionSlot& DestSlot, FSlotInfor& SlotInfo)
