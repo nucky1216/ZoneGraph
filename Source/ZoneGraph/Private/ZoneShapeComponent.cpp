@@ -667,6 +667,10 @@ void UZoneShapeComponent::InitialSlotTypes()
 					EntryType = 0;
 
 				int32 LaneNum = SlotTypes[i].LaneSlots.Num();
+				UE_LOG(LogTemp, Log, TEXT("Lane Num:%d"), LaneNum);
+				if(LaneNum==0)
+					continue;
+
 				switch (LaneNum)
 				{
 				case 1:
@@ -776,6 +780,7 @@ void UZoneShapeComponent::PostEditImport()
 {
 	Super::PostEditImport();
 
+	UE_LOG(LogTemp, Log, TEXT("UZoneShapeComponent::PostEditImport"));
 	UpdateShape();
 	
 	ShapeDataChangedEvent.Broadcast();
@@ -801,6 +806,7 @@ void UZoneShapeComponent::PostEditUndo()
 void UZoneShapeComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
+	UE_LOG(LogTemp, Log, TEXT("UZoneShapeComponent::PostEditChangeProperty"));
 
 	if (PropertyChangedEvent.MemberProperty && PropertyChangedEvent.Property)
 	{

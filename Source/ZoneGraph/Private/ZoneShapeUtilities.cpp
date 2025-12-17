@@ -1028,7 +1028,7 @@ struct FLaneConnectionCandidate
 static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneConnectionSlot& DestSlot, FSlotInfor& SlotInfo)
 {
 	//=================================================================
-	float TurnThresholdAngle = 25.f;
+	float TurnThresholdAngle = 40.f;
 	const float TurnThresholdAngleCos = FMath::Cos(FMath::DegreesToRadians(TurnThresholdAngle));
 
 	FVector DirToDest = (DestSlot.Position - SourceSlot.Position).GetSafeNormal();
@@ -1214,6 +1214,7 @@ static void AppendLaneConnectionCandidates(TArray<FLaneConnectionCandidate>& Can
 				const FLaneConnectionSlot& SourceSlot = SourceSlots[SourceIdx];
 				FSlotInfor SlotInfo;
 				
+				//UE_LOG(LogTemp, Log, TEXT("Source Index:%d, SlotTypesNumx:%d "), SourceSlot.Index, SlotTypes.LaneSlots.Num());
 				if (SourceSlot.Index< SlotTypes.LaneSlots.Num() )
 				{					
 					const FLaneConnectionSlot& DestSlot = DestSlots[DestIdx];
@@ -1799,18 +1800,14 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 			{
 				for (int32 i = 0; i < M; i++)
 				{
-					float StartIndexRatio0 = float(i) / M;
-					float StartIndexRatio1 = float(i + 1) / M;
-					int TargetStartIdx = FMath::FloorToInt(StartIndexRatio0 * N);
-					int TargetEndIdx = FMath::CeilToInt(StartIndexRatio1 * N)-1;
+					float StartIndexRatio = float(i) / M;
+					
+					int TargetIdx = FMath::FloorToInt(StartIndexRatio * N);
 
-					TargetStartIdx = FMath::Clamp(TargetStartIdx, 0, N - 1);
-					TargetEndIdx = FMath::Clamp(TargetEndIdx, 0, N - 1);
+					TargetIdx = FMath::Clamp(TargetIdx, 0, N - 1);
 
-					for(int32 j = TargetStartIdx; j <= TargetEndIdx; j++)
-					{
-						RemapConnections.Add(TTuple<int32, int32>(TypedSourceSlotIdxs[i], DestSlotIdxs[j]));
-					}
+					//UE_LOG(LogTemp, Log, TEXT("  Remap Connection: SourceSlotIdx:%d, TargetIdx:%d"), i, TargetIdx);
+					RemapConnections.Add(TTuple<int32, int32>(i, TargetIdx));
 
 				}
 			}
@@ -2060,13 +2057,13 @@ void TessellatePolygonShape(TConstArrayView<FZoneShapePoint> Points, TArray<FZon
 		}
 
 		FZoneLaneSlotTypesArray SlotsType;
-		if (SlotTypes.Num() != 0)
+		if (SourceIdx<SlotTypes.Num())
 		{
 			SlotsType = SlotTypes[SourceIdx];
 			
 		}
 		else {
-			UE_LOG(LogTemp, Warning, TEXT("Get Empty SlotTypes"));
+			UE_LOG(LogTemp, Warning, TEXT("Get Mismatched SlotTypes.Please Initialize SlotTypes Again!"));
 		}
 		// Connect source to destinations.
 		BuildLanesBetweenPoints(FConnectionEntry(SourcePoint, SourceLaneProfile, SourceIdx, OutgoingConnections[SourceIdx], IncomingConnections[SourceIdx]),
