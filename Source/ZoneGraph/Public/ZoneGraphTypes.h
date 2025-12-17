@@ -489,6 +489,9 @@ struct ZONEGRAPH_API FZoneLaneData
 	// Source data entry ID.
 	UPROPERTY()
 	uint16 EndEntryId = 0;
+
+	UPROPERTY()
+	FZoneLaneSlotType TurnType = FZoneLaneSlotType::Straight;
 };
 
 USTRUCT()

@@ -1868,6 +1868,7 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 		Lane.StartEntryId = SourceSlot.EntryID;
 		Lane.EndEntryId = DestSlot.EntryID;
 		
+		Lane.TurnType = Cand.SlotInfo.Type;
 		// Merge values from descriptors.
 		Lane.Width = SourceSlot.LaneDesc.Width; // Copy over source width, source and dest lane widths are the same.
 
