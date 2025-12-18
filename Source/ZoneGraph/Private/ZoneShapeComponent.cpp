@@ -595,7 +595,7 @@ void UZoneShapeComponent::InitialSlotTypes()
 
 			if(!PointLaneProfile)
 			{
-				UE_LOG(LogTemp, Warning, TEXT("Cannot find LaneProfile ID:%d,name:%s"), CurLaneProfile.ID, *CurLaneProfile.Name.ToString());
+				UE_LOG(LogTemp, Warning, TEXT("Cannot find LaneProfile ID:%d,Name:%s"), CurLaneProfile.ID, *CurLaneProfile.Name.ToString());
 				continue;
 			}
 			UE_LOG(LogTemp, Log, TEXT("Use PerPoint LaneProfile ID:%d as name:%s"), Point.LaneProfile, *PointLaneProfile->Name.ToString());

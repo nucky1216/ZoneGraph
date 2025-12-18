@@ -51,7 +51,10 @@ struct ZONEGRAPH_API FSlotInfor
 	FZoneLaneSlotType Type;
 
 	UPROPERTY(Category = Lane, EditAnywhere)
-	float TangentScale;
+	float TangentScale=1.0;
+
+	UPROPERTY(Category = Lane, EditAnywhere)
+	float TurnThresholdAngle=25.0;
 
 };
 

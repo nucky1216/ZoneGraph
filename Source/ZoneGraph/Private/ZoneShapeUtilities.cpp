@@ -1028,7 +1028,8 @@ struct FLaneConnectionCandidate
 static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneConnectionSlot& DestSlot, FSlotInfor& SlotInfo)
 {
 	//=================================================================
-	float TurnThresholdAngle = 40.f;
+	const float& TurnThresholdAngle = SlotInfo.TurnThresholdAngle;
+	
 	const float TurnThresholdAngleCos = FMath::Cos(FMath::DegreesToRadians(TurnThresholdAngle));
 
 	FVector DirToDest = (DestSlot.Position - SourceSlot.Position).GetSafeNormal();
