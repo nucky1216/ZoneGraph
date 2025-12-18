@@ -592,6 +592,7 @@ void UZoneShapeComponent::InitialSlotTypes()
 		{
 			const FZoneLaneProfile& CurLaneProfile = LaneProfilesArray[index++];
 			const FZoneLaneProfile* PointLaneProfile = ZoneGraphSettings->GetLaneProfileByID(CurLaneProfile.ID);
+			const bool& bPointReverseLaneProfile = Point.bReverseLaneProfile;
 
 			if(!PointLaneProfile)
 			{
@@ -601,11 +602,12 @@ void UZoneShapeComponent::InitialSlotTypes()
 			UE_LOG(LogTemp, Log, TEXT("Use PerPoint LaneProfile ID:%d as name:%s"), Point.LaneProfile, *PointLaneProfile->Name.ToString());
 			FZoneLaneSlotTypesArray& SlotTypeArray=SlotTypes.AddDefaulted_GetRef();
 			SlotTypeArray.LaneSlots.Reset();
-			UE_LOG(LogTemp, Log, TEXT("Lane Num:%d"), PointLaneProfile->Lanes.Num());
+			UE_LOG(LogTemp, Log, TEXT("Lane Num:%d bPointReverseLaneProfile:%d"), PointLaneProfile->Lanes.Num(), bPointReverseLaneProfile);
 			for (auto Lane : PointLaneProfile->Lanes)
 			{
 
-				if (Lane.Direction == EZoneLaneDirection::Forward)
+				if ((Lane.Direction == EZoneLaneDirection::Forward && !bPointReverseLaneProfile)||
+					(Lane.Direction == EZoneLaneDirection::Backward && bPointReverseLaneProfile))
 				{
 					FSlotInfor SlotInfo;
 					SlotInfo.TangentScale = 1.0;
@@ -780,7 +782,7 @@ void UZoneShapeComponent::PostEditImport()
 {
 	Super::PostEditImport();
 
-	UE_LOG(LogTemp, Log, TEXT("UZoneShapeComponent::PostEditImport"));
+	//UE_LOG(LogTemp, Log, TEXT("UZoneShapeComponent::PostEditImport"));
 	UpdateShape();
 	
 	ShapeDataChangedEvent.Broadcast();
@@ -806,7 +808,7 @@ void UZoneShapeComponent::PostEditUndo()
 void UZoneShapeComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
-	UE_LOG(LogTemp, Log, TEXT("UZoneShapeComponent::PostEditChangeProperty"));
+	//UE_LOG(LogTemp, Log, TEXT("UZoneShapeComponent::PostEditChangeProperty"));
 
 	if (PropertyChangedEvent.MemberProperty && PropertyChangedEvent.Property)
 	{

@@ -1314,10 +1314,13 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 	for (int32 i = 0; i < Source.Profile.Lanes.Num(); i++)
 	{
 		const FZoneLaneDesc& SourceLaneDesc = Source.Profile.Lanes[i];
-
+		//UE_LOG(LogTemp, Log, TEXT("%d:Direction:%u None:%d"),i,SourceLaneDesc.Direction, SourceLaneDesc.Direction == EZoneLaneDirection::None);
 		// Connect only potentially outgoing lanes
 		if (SourceLaneDesc.Direction == EZoneLaneDirection::Forward)
 		{
+
+			//UE_LOG(LogTemp, Log, TEXT("LaneIndex%d/%d Direction:%u EntryID:%d Profile:%s"), 
+			//	i, Source.Profile.Lanes.Num(), SourceLaneDesc.Direction,Source.EntryID, *Source.Profile.Name.ToString());
 			// Calculates position of the lane on the source segment.
 			const float SourcePositionFrac = (SourceWidth + SourceLaneDesc.Width * 0.5f) / SourceTotalWidth;
 			const FVector SourceLanePosition = FMath::Lerp(SourceLaneRight, SourceLaneLeft, SourcePositionFrac);
