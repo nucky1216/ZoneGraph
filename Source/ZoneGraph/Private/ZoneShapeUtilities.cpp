@@ -1025,7 +1025,7 @@ struct FLaneConnectionCandidate
 	FSlotInfor SlotInfo;
 };
 
-static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneConnectionSlot& DestSlot, FSlotInfor& SlotInfo)
+static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneConnectionSlot& DestSlot,  FSlotInfor& SlotInfo)
 {
 	//=================================================================
 	const float& TurnThresholdAngle = SlotInfo.TurnThresholdAngle;
@@ -1113,6 +1113,21 @@ static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneC
 	//	UE_LOG(LogTemp, Log, TEXT("==== bIsTurning:%d bIsLeftTurn:%d bIsTurnAround:%d"), bIsTurning, bIsLeftTurn, bIsTurnAround);
 	//	UE_LOG(LogTemp, Log, TEXT("**************************** bFilterd:%d **********************************"),bFilterd);
 	//}
+
+
+	//UE_LOG(LogTemp, Log, TEXT("Source Index:%d/%d, Dest Index:%d/%d, SlotType:%s "),
+	//	SourceSlot.Index, SourceSlot.EntryID, DestSlot.Index, DestSlot.EntryID, *SlotTypeToString(SlotInfo.Type));
+	
+	//TODO: Using Full Connection and Filter by Dynamic Condition
+	//Only Keep the most Left Connection of TurnRight
+	if (SlotInfo.Type == FZoneLaneSlotType::RightTurn)
+	{
+		if(DestSlot.Index!=0)
+		{
+			bFilterd = true;
+		}
+	}
+
 	return bFilterd;
 	//=================================================================
 }
@@ -1221,12 +1236,14 @@ static void AppendLaneConnectionCandidates(TArray<FLaneConnectionCandidate>& Can
 					const FLaneConnectionSlot& DestSlot = DestSlots[DestIdx];
 					SlotInfo = SlotTypes.LaneSlots[SourceSlot.Index];
 
+					
 					if (ConnectionFilter(SourceSlot, DestSlot, SlotInfo))
 						continue;
 				}
 
 				AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotInfo);
 			}
+
 		}
 	}
 }
@@ -1442,6 +1459,9 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 				Slot.InnerTurningRadius = Dest.Point.InnerTurnRadius;
 
 				UsedTags = UsedTags | DestLaneDesc.Tags;
+
+				//UE_LOG(LogTemp, Log, TEXT("Pos:%s,Index:%d,PointIndex:%d,EntryID:%d,ProfileName:%s"),
+				//	*Slot.Position.ToString(), Slot.Index, Slot.PointIndex, Slot.EntryID, *Slot.Profile->Name.ToString());
 			}
 		}
 	}
@@ -1836,6 +1856,12 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 		{
 			const FLaneConnectionCandidate& Cand = Candidates[i];
 			bool bRemoved = true;
+
+			//Skip Right Turn
+			if(Cand.SlotInfo.Type==FZoneLaneSlotType::RightTurn)
+			{
+				continue;
+			}
 			for(auto RemapConn: RemapConnections)
 			{
 				if (Cand.SourceSlot == RemapConn.Get<0>() && Cand.DestSlot == RemapConn.Get<1>())
