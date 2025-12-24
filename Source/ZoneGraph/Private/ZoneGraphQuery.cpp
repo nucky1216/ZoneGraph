@@ -754,4 +754,27 @@ namespace UE::ZoneGraph::Query
 		return LaneIndice.Num() > 0;
 	}
 
+	bool GetZonesByBoundPoints(const FZoneGraphStorage& Storage, const TArray<FVector>& BoundPoints, float Height, const FZoneGraphTagFilter& TagFilter, TArray<int32> ZoneIndices, bool bDrawDebug)
+	{
+		FBox Bounds(BoundPoints);
+		Bounds = Bounds.ExpandBy(FVector(1.f, 1.f, Height));
+
+		if (bDrawDebug)
+			DrawDebugBox(GWorld, Bounds.GetCenter(), Bounds.GetExtent(), FColor::Blue, false, 10.f, 0, 30.f);
+
+		Storage.ZoneBVTree.Query(Bounds, [&Storage, &TagFilter, &ZoneIndices,bDrawDebug](const FZoneGraphBVNode& Node)
+			{
+				const FZoneData& Zone = Storage.Zones[Node.Index];
+				if (TagFilter.Pass(Zone.Tags))
+				{
+					ZoneIndices.Add(Node.Index);
+					if(bDrawDebug)
+						DrawDebugBox(GWorld, Zone.Bounds.GetCenter(), Zone.Bounds.GetExtent(), FColor::Green, false, 10.f, 0, 30.f);
+					
+				}
+			});
+
+		return true;
+	}
+
 }
