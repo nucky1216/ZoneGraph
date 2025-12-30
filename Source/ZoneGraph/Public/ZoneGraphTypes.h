@@ -24,7 +24,8 @@ enum class FZoneLaneSlotType :uint8
 	LeftRight = 5,
 	StrLeftRight = 6,
 	TurnAround=7,
-	LeftTurnAround=8
+	LeftTurnAround=8,
+	Custom=9
 };
 inline FString SlotTypeToString(FZoneLaneSlotType Value)
 {
@@ -55,6 +56,13 @@ struct ZONEGRAPH_API FSlotInfor
 
 	UPROPERTY(Category = Lane, EditAnywhere)
 	float TurnThresholdAngle=25.0;
+
+	UPROPERTY(Category = Lane, EditAnywhere)
+	int32 EntryID;
+
+	UPROPERTY(Category=Lane,EditAnywhere)
+	int32 SlotIndex;
+
 
 };
 

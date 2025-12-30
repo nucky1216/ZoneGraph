@@ -1008,6 +1008,7 @@ struct FLaneConnectionSlot
 	int32 PointIndex = 0;	// Index in dest point array
 	int32 Index = 0;		// Index within an entry
 	uint16 EntryID = 0;		// Entry ID from source data
+	uint16 SlotIndex = 0;		// Slot Index at Current Entry
 	const FZoneLaneProfile* Profile = nullptr;
 	EZoneShapeLaneConnectionRestrictions Restrictions = EZoneShapeLaneConnectionRestrictions::None;
 	float DistanceFromProfileEdge = 0.0f;	// Distance from lane profile edge
@@ -1028,6 +1029,26 @@ struct FLaneConnectionCandidate
 static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneConnectionSlot& DestSlot,  FSlotInfor& SlotInfo)
 {
 	//=================================================================
+
+	FZoneLaneSlotType SlotType = SlotInfo.Type;
+	bool bFilterd = false;
+
+	if(SlotType==FZoneLaneSlotType::Custom)
+	{
+		if(SlotInfo.EntryID==DestSlot.EntryID && SlotInfo.SlotIndex==DestSlot.SlotIndex)
+		{
+			bFilterd=false;
+			
+		}
+		else
+		{
+			bFilterd = true;
+		}
+		
+		return bFilterd;
+	}
+
+
 	const float& TurnThresholdAngle = SlotInfo.TurnThresholdAngle;
 	
 	const float TurnThresholdAngleCos = FMath::Cos(FMath::DegreesToRadians(TurnThresholdAngle));
@@ -1040,7 +1061,7 @@ static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneC
 	const bool bIsLeftTurn = FVector::DotProduct(SourceSide, DirToDest) > 0.0f;
 	const bool bIsTurnAround = (SourceSlot.EntryID == DestSlot.EntryID);
 	
-	FZoneLaneSlotType SlotType = SlotInfo.Type;
+	
 
 	//Save Cur Connection Type into SlotInfo
 	if (!bIsTurning)
@@ -1058,7 +1079,7 @@ static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneC
 	else SlotInfo.Type = FZoneLaneSlotType::RightTurn;
 
 
-	bool bFilterd = false;
+	
 
 	switch (SlotType)
 	{
@@ -1323,11 +1344,13 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 	const FVector SourceUp = LocalToWorld.TransformVector(Source.Point.Rotation.RotateVector(FVector::UpVector));
 
 	FZoneGraphTagMask UsedTags = FZoneGraphTagMask::None;
+	
 
 	// Calculate potential source slots
 	TArray<FLaneConnectionSlot> SourceSlots;
 
 	float SourceWidth = 0.0f;
+	uint16 SlotIndex = 0;
 	for (int32 i = 0; i < Source.Profile.Lanes.Num(); i++)
 	{
 		const FZoneLaneDesc& SourceLaneDesc = Source.Profile.Lanes[i];
@@ -1349,6 +1372,7 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 			Slot.LaneDesc = SourceLaneDesc;
 			Slot.Index = SourceSlots.Num() - 1;
 			Slot.EntryID = Source.EntryID;
+			Slot.SlotIndex = SlotIndex++;
 			Slot.Profile = &Source.Profile;
 			Slot.DistanceFromProfileEdge = FMath::Lerp(0.0f, SourceTotalWidth, SourcePositionFrac);
 			Slot.DistanceFromFarProfileEdge = SourceTotalWidth - Slot.DistanceFromProfileEdge;
@@ -1432,6 +1456,7 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 		DestSlotRanges.Add(DestSlots.Num());
 
 		float DestWidth = DestTotalWidth;
+		SlotIndex = 0;
 		for (int32 i = DestLaneProfile.Lanes.Num() - 1; i >= 0; i--)
 		{
 			const FZoneLaneDesc& DestLaneDesc = DestLaneProfile.Lanes[i];
@@ -1452,6 +1477,7 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 				Slot.Index = DestSlots.Num() - 1;
 				Slot.PointIndex = PointIndex;
 				Slot.EntryID = Dest.EntryID;
+				Slot.SlotIndex = SlotIndex++;
 				Slot.Profile = &DestLaneProfile;
 				Slot.Restrictions = Restrictions;
 				Slot.DistanceFromProfileEdge = FMath::Lerp(0.0f, DestTotalWidth, DestPositionFrac);
@@ -1460,8 +1486,8 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 
 				UsedTags = UsedTags | DestLaneDesc.Tags;
 
-				//UE_LOG(LogTemp, Log, TEXT("Pos:%s,Index:%d,PointIndex:%d,EntryID:%d,ProfileName:%s"),
-				//	*Slot.Position.ToString(), Slot.Index, Slot.PointIndex, Slot.EntryID, *Slot.Profile->Name.ToString());
+				//UE_LOG(LogTemp, Log, TEXT("Dest Pos:%s,SlotIndex:%d,Index:%d,PointIndex:%d,EntryID:%d,ProfileName:%s"),
+				//	*Slot.Position.ToString(), Slot.SlotIndex, Slot.Index, Slot.PointIndex, Slot.EntryID, *Slot.Profile->Name.ToString());
 			}
 		}
 	}
@@ -1470,6 +1496,7 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 
 	//=================================================================
 	//Add TurnAround Dest Slots
+	SlotIndex = 0;
 	SourceWidth = 0.0f;
 	for (int32 i = 0; i < Source.Profile.Lanes.Num(); i++)
 	{
@@ -1489,6 +1516,7 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 			Slot.LaneDesc = SourceLaneDesc;
 			Slot.Index = DestSlots.Num() - 1;
 			Slot.EntryID = Source.EntryID;
+			Slot.SlotIndex = SlotIndex++;
 			Slot.PointIndex = MainDestPointIndex;
 			Slot.Profile = &Source.Profile;
 			Slot.DistanceFromProfileEdge = FMath::Lerp(0.0f, SourceTotalWidth, SourcePositionFrac);
@@ -1858,7 +1886,7 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 			bool bRemoved = true;
 
 			//Skip Right Turn
-			if(Cand.SlotInfo.Type==FZoneLaneSlotType::RightTurn)
+			if(Cand.SlotInfo.Type==FZoneLaneSlotType::RightTurn || Cand.SlotInfo.Type==FZoneLaneSlotType::Custom)
 			{
 				continue;
 			}
