@@ -703,6 +703,13 @@ void UZoneShapeComponent::InitialSlotTypes()
 				}
 			}
 		}
+		else if (SlotTypes.Num() > 4)
+		{
+			for (int32 i = 0; i < SlotTypes.Num(); i++){
+				DrawDebugPoint(GetWorld(), this->GetOwner()->GetActorTransform().TransformPosition(Points[i].Position) + FVector(0, 0, 200), 10.0f, Colors[i % Colors.Num()], true, 1.0f);
+				DrawDebugString(GetWorld(), this->GetOwner()->GetActorTransform().TransformPosition(Points[i].Position) + FVector(0, 0, 200), TEXT("11"), nullptr, Colors[i % Colors.Num()], 1.f);
+			}
+		}
 	}
 }
 uint32 UZoneShapeComponent::GetShapeHash() const
