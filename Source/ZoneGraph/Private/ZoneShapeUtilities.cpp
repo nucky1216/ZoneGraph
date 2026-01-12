@@ -11,11 +11,13 @@ namespace UE::ZoneGraph::Debug {
 	bool bRemoveOverlap = false;
 	bool bRemoveSameDestination = false;
 	bool bFillEmptyDestination = false;
+	bool bConnectEvently = true;
 
 	FAutoConsoleVariableRef VarsGeneration[] = {
 		FAutoConsoleVariableRef(TEXT("ai.debug.zonegraph.generation.RemoveOverlap"), bRemoveOverlap, TEXT("Remove Overlapping lanes.")),
 		FAutoConsoleVariableRef(TEXT("ai.debug.zonegraph.generation.RemoveSameDestination"), bRemoveSameDestination, TEXT("Remove merging lanes leading to same destination.")),
 		FAutoConsoleVariableRef(TEXT("ai.debug.zonegraph.generation.FillEmptyDestination"), bFillEmptyDestination, TEXT("Fill stray empty destination lanes.")),
+		FAutoConsoleVariableRef(TEXT("ai.debug.zonegraph.generation.ConnectEvently"), bConnectEvently, TEXT("Connect to Dest Evently.")),
 	};
 
 } // UE::ZoneGraph::Debug
@@ -1127,7 +1129,7 @@ static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneC
 		break;
 	}
 	//debug
-	//if (SourceSlot.PointIndex == 0)
+	//if (SourceSlot.EntryID == 1)
 	//{
 	//	UE_LOG(LogTemp, Log, TEXT("Source Index:%d, EntryID:%d,PointIndex:%d SlotType:%s"), SourceSlot.Index, SourceSlot.EntryID, SourceSlot.PointIndex, *SlotTypeToString(SlotType));
 	//	UE_LOG(LogTemp, Log, TEXT("== Dest   Index:%d, EntryID:%d,PointIndex:%d"), DestSlot.Index, DestSlot.EntryID, DestSlot.PointIndex);
@@ -1259,7 +1261,9 @@ static void AppendLaneConnectionCandidates(TArray<FLaneConnectionCandidate>& Can
 
 					
 					if (ConnectionFilter(SourceSlot, DestSlot, SlotInfo))
+					{
 						continue;
+					}
 				}
 
 				AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotInfo);
@@ -1797,7 +1801,7 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 
 	//Remove Lanes that connect to same destination as other destinations and keep the order to avoid for overlapping 
 	//Also Keep Alone Connect to same destionation
-	if (1)
+	if (UE::ZoneGraph::Debug::bConnectEvently)
 	{
 		TMultiMap<int32, int32> EntryDests;
 		for (int32 idx = 0; idx < DestSlots.Num(); idx++)
@@ -1806,12 +1810,15 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 			EntryDests.Add(Slot.EntryID, Slot.Index);
 		}
 
+		//UE_LOG(LogTemp, Log, TEXT("----------EntryDests Num:%d CurSourceEntry:%d"), EntryDests.Num(), SourceSlots[0].EntryID);
 		//Add Typed Candidators into DestSlot Map
 		TMultiMap<int32, FLaneConnectionCandidate> DestCands;
+
 		for (int32 idx = 0; idx < Candidates.Num(); idx++)
 		{
 			const FLaneConnectionCandidate& Cand = Candidates[idx];
 			DestCands.Add(Cand.DestSlot, Cand);
+			//UE_LOG(LogTemp, Log, TEXT("Cand DestSlotIdx:%d, SourceEntryID:%d to DestEntryID:%d"), Cand.DestSlot, DestSlots[Cand.DestSlot].EntryID,SourceSlots[Cand.SourceSlot].EntryID);
 		}
 
 		//Get Connection by Remap between Source and End
@@ -1837,7 +1844,7 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 				{
 					TypedSourceSlotIdxs.AddUnique(Cand.SourceSlot);
 				}
-				//UE_LOG(LogTemp,Log,TEXT("Dest Idx:%d, Pos:%s"),Idx,*DestSlots[Idx].Position.ToString())
+				//UE_LOG(LogTemp,Log,TEXT("EntryID:%d,Dest Idx:%d, Pos:%s CandsNum:%d"),EID,Idx,*DestSlots[Idx].Position.ToString(), Cands.Num())
 			}
 			//UE_LOG(LogTemp, Log, TEXT("  Found Source Slots Num:%d"), TypedSourceSlotIdxs.Num());
 			if (TypedSourceSlotIdxs.Num() == 0)
@@ -1846,7 +1853,7 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 			}
 			
 			int M = TypedSourceSlotIdxs.Num();
-			//UE_LOG(LogTemp, Log, TEXT("M:%d,N:%d"), M, N);
+			//UE_LOG(LogTemp, Log, TEXT("M:%d,N:%d at EntryID:%d"), M, N,EID);
 			Algo::Reverse(DestSlotIdxs);
 			if (M > N)
 			{
@@ -1859,7 +1866,7 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 					TargetIdx = FMath::Clamp(TargetIdx, 0, N - 1);
 
 					//UE_LOG(LogTemp, Log, TEXT("  Remap Connection: SourceSlotIdx:%d, TargetIdx:%d"), i, TargetIdx);
-					RemapConnections.Add(TTuple<int32, int32>(i, TargetIdx));
+					RemapConnections.Add(TTuple<int32, int32>(TypedSourceSlotIdxs[i], DestSlotIdxs[TargetIdx]));
 
 				}
 			}

@@ -588,6 +588,7 @@ void UZoneShapeComponent::InitialSlotTypes()
 		int32 index = 0;
 		TArray<FZoneLaneProfile> LaneProfilesArray;
 		GetPolygonLaneProfiles(LaneProfilesArray);
+		//int32 debug_i = 0, debug_j = 0;
 		for (const auto& Point : Points)
 		{
 			const FZoneLaneProfile& CurLaneProfile = LaneProfilesArray[index++];
@@ -603,9 +604,10 @@ void UZoneShapeComponent::InitialSlotTypes()
 			FZoneLaneSlotTypesArray& SlotTypeArray=SlotTypes.AddDefaulted_GetRef();
 			SlotTypeArray.LaneSlots.Reset();
 			UE_LOG(LogTemp, Log, TEXT("Lane Num:%d bPointReverseLaneProfile:%d"), PointLaneProfile->Lanes.Num(), bPointReverseLaneProfile);
+			//debug_j = 0;
 			for (auto Lane : PointLaneProfile->Lanes)
 			{
-
+				//UE_LOG(LogTemp, Log, TEXT("Lane Direction:%d bPointReverseLaneProfile:%d at Lane/Point:%d/%d"), Lane.Direction,bPointReverseLaneProfile,debug_j,debug_i);
 				if ((Lane.Direction == EZoneLaneDirection::Forward && !bPointReverseLaneProfile)||
 					(Lane.Direction == EZoneLaneDirection::Backward && bPointReverseLaneProfile))
 				{
@@ -615,8 +617,9 @@ void UZoneShapeComponent::InitialSlotTypes()
 
 					SlotTypeArray.LaneSlots.Add(SlotInfo);
 				}
-				
+				//debug_j++;
 			}
+			//debug_i++;
 		}
 		UE_LOG(LogTemp, Log, TEXT("SlotTypes Num:%d"), SlotTypes.Num());
 		if (SlotTypes.Num() == 4)
@@ -627,8 +630,11 @@ void UZoneShapeComponent::InitialSlotTypes()
 
 				int32 LaneNum = SlotTypes[i].LaneSlots.Num();
 				UE_LOG(LogTemp, Log, TEXT("LaneSlots Num:%d"), LaneNum);
+				
 				switch (LaneNum)
 				{
+					case 0:
+						continue;
 					case 1:
 						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::StrLeftRight;
 						break;
@@ -675,6 +681,9 @@ void UZoneShapeComponent::InitialSlotTypes()
 
 				switch (LaneNum)
 				{
+				case 0:
+					continue;
+
 				case 1:
 					if(EntryType==0)
 						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::LeftRight;

@@ -131,6 +131,10 @@ void FZoneLaneProfile::ReverseLanes()
 	Algo::Reverse(Lanes);
 	for (FZoneLaneDesc& Lane : Lanes)
 	{
+		if(Lane.Direction == EZoneLaneDirection::None)
+		{
+			continue;
+		}
 		Lane.Direction = Lane.Direction == EZoneLaneDirection::Forward ? EZoneLaneDirection::Backward : EZoneLaneDirection::Forward;
 	}
 }
