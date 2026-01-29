@@ -25,7 +25,9 @@ enum class FZoneLaneSlotType :uint8
 	StrLeftRight = 6,
 	TurnAround=7,
 	LeftTurnAround=8,
-	Custom=9
+	Custom=9,
+	ManualMatch=10,
+	None = 11
 };
 inline FString SlotTypeToString(FZoneLaneSlotType Value)
 {
@@ -40,6 +42,8 @@ inline FString SlotTypeToString(FZoneLaneSlotType Value)
 	case FZoneLaneSlotType::StrLeftRight:    return TEXT("StrLeftRight");
 	case FZoneLaneSlotType::TurnAround:      return TEXT("TurnAround");
 	case FZoneLaneSlotType::LeftTurnAround:  return TEXT("LeftTurnAround");
+	case FZoneLaneSlotType::Custom:          return TEXT("Custom");
+	case FZoneLaneSlotType::ManualMatch:     return TEXT("ManualMatch");
 	default:                                 return TEXT("Unknown");
 	}
 }
@@ -56,6 +60,9 @@ struct ZONEGRAPH_API FSlotInfor
 
 	UPROPERTY(Category = Lane, EditAnywhere)
 	float TurnThresholdAngle=25.0;
+
+	//UPROPERTY(Category=Lane,EditAnywhere)
+	TMap<int32,TArray<int32>> MatchLaneIndice;
 
 	UPROPERTY(Category = Lane, EditAnywhere)
 	int32 EntryID;
@@ -914,6 +921,9 @@ struct ZONEGRAPH_API FZoneShapePoint
 	UPROPERTY(Category = Zone, EditAnywhere, BlueprintReadWrite)
 	bool bReverseLaneProfile = false;
 
+	/** Tag for Same Side*/
+	UPROPERTY(Category = Zone, EditAnywhere, BlueprintReadWrite)
+	FName EntryTag = NAME_None;
 	/** Lane connection restrictions */
 	UPROPERTY(Category = Zone, EditAnywhere, BlueprintReadWrite, meta = (Bitmask, BitmaskEnum = "/Script/ZoneGraph.EZoneShapeLaneConnectionRestrictions"))
 	int32 LaneConnectionRestrictions = 0;

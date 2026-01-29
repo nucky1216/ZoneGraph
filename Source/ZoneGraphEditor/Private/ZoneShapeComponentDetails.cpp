@@ -112,6 +112,11 @@ private:
 
 	EVisibility IsVisible() const { return (SelectedPoints.Num() > 0) ? EVisibility::Visible : EVisibility::Collapsed; }
 	EVisibility IsLaneProfileVisible() const;
+	EVisibility IsValidLaneSelected() const;
+	EVisibility IsSlotTypeManualMatch() const;
+
+
+
 	EVisibility IsInnerTurnRadiusVisible() const;
 	EVisibility IsHidden() const { return (SelectedPoints.Num() == 0) ? EVisibility::Visible : EVisibility::Collapsed; }
 	bool IsOnePointSelected() const { return SelectedPoints.Num() == 1; }
@@ -126,13 +131,21 @@ private:
 	TOptional<float> GetOutControlPointZ() const { return OutControlPoint.Z; }
 	TOptional<float> GetRotationRoll() const { return RotationRoll.Value; }
 
+	TOptional<float> GetLaneTangentScale() const;
+	TOptional<float> GetLaneTurningAngleThreshold() const;
 	//TOptional<FZoneLaneSlotTypesArray> GetSlotTypes() const { return SlotTypes.Value; }
 
 	void OnSetPosition(float NewValue, ETextCommit::Type CommitInfo, int32 Axis);
 	void OnSetInControlPoint(float NewValue, ETextCommit::Type CommitInfo, int32 Axis);
 	void OnSetOutControlPoint(float NewValue, ETextCommit::Type CommitInfo, int32 Axis);
 	void OnSetRotationRoll(float NewValue, ETextCommit::Type CommitInfo);
+
+	void OnSetLaneTangentScale(float NewValue, ETextCommit::Type CommitInfo);
+
+	void OnSetLaneTurningAngleThreshold(float NewValue, ETextCommit::Type CommitInfo);
 	
+	FText GetSelectedPointIndexText() const;
+
 	FText GetLaneNumText() const;
 	FText GetPointType() const;
 	void OnPointTypeChange(FZoneShapePointType NewType);
@@ -147,6 +160,32 @@ private:
 
 	void OnLaneConnectionRestrictionsComboChange(const EZoneShapeLaneConnectionRestrictions Value);
 	TSharedRef<SWidget> OnGetLaneConnectionRestrictionsContent() const;
+
+	TSharedRef<SWidget> OnGetSlotLaneNum() const;
+	void OnSlotSelectedLaneIndexChanged(int32 NewIndex);
+	FText GetSelectedLaneTypeText() const;
+
+
+	//Match to Target Entry 
+	TSharedRef<SWidget> OnGetTargetEntryIndexContent() const;
+	void OnTargetEntryIndexChanged(int32 NewIndex);
+	FText GetSelectedTargetEntryIndexText() const;
+	TSharedRef<SWidget> OnGetTargetEntryLaneIndice() const;
+	void OnTargetEntryLaneIndexComboChanged(const int TargetLaneIndex);
+	bool OnTargetLaneMatched(const int TargetLaneIndex) const;
+	FText GetMatchedTargetLaneText() const;
+
+	//Slot Types
+	void OnSlotTypesChanged(const FZoneLaneSlotType NewSlotType);
+	TSharedRef<SWidget> OnGetSlotTypesContent() const;
+	bool IsSlotTypesSet(const FZoneLaneSlotType Value) const;
+	FText GetSelectedLaneIndexText() const;
+
+	//Slot EntryTag
+	FText GetSlotEntryTagText() const;
+	void OnSlotEntryTagChanged(const FText& NewEntryTag, ETextCommit::Type CommitInfo);
+
+
 	FText GetLaneConnectionRestrictions() const;
 	bool OnIsLaneConnectionRestrictionsSet(const EZoneShapeLaneConnectionRestrictions Value) const;
 
@@ -154,6 +193,10 @@ private:
 
 	UZoneShapeComponent* ShapeComp;
 	TSet<int32> SelectedPoints;
+
+
+	int32 SelectedLaneIndex=-1;
+	int32 SelectedTargtEntryIndex = -1;
 
 	FSharedVectorValue Position;
 	FSharedVectorValue InControlPoint;
@@ -432,15 +475,41 @@ void FZoneShapePointDetails::GenerateChildContent(IDetailChildrenBuilder& Childr
 		];
 
 
-	//Slots
-	ChildrenBuilder.AddCustomRow(LOCTEXT("LaneNum", "Lane Number"))
+	//Slot Lane Index Selection
+	ChildrenBuilder.AddCustomRow(LOCTEXT("SlotLaneSelection", "SlotLaneSelection"))
 		.Visibility(TAttribute<EVisibility>(this, &FZoneShapePointDetails::IsLaneProfileVisible))
 		.NameContent()
 		.HAlign(HAlign_Left)
 		.VAlign(VAlign_Center)
 		[
 			SNew(STextBlock)
-				.Text(LOCTEXT("LaneNum", "Lane Number"))
+				.Text(LOCTEXT("SlotLaneSelection", "Selected Lane"))
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+		]
+		.ValueContent()
+		.MinDesiredWidth(250.0f)
+		.MaxDesiredWidth(250.0f)
+		[
+			SNew(SComboButton)
+				.OnGetMenuContent(this, &FZoneShapePointDetails::OnGetSlotLaneNum)
+				.ContentPadding(FMargin(6.0f, 2.0f))
+				.ButtonContent()
+				[
+					SNew(STextBlock)
+						.Text(this, &FZoneShapePointDetails::GetSelectedLaneIndexText)
+						.Font(IDetailLayoutBuilder::GetDetailFont())
+				]
+		];
+
+	//Display Current Selected Point Index
+	ChildrenBuilder.AddCustomRow(LOCTEXT("SelectedPointIndex", "SelectedPointIndex"))
+		.Visibility(TAttribute<EVisibility>(this, &FZoneShapePointDetails::IsLaneProfileVisible))
+		.NameContent()
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+				.Text(LOCTEXT("SelectedPointIndex", "SelectedPointIndex"))
 				.Font(IDetailLayoutBuilder::GetDetailFont())
 		]
 		.ValueContent()
@@ -448,8 +517,148 @@ void FZoneShapePointDetails::GenerateChildContent(IDetailChildrenBuilder& Childr
 		.MaxDesiredWidth(250.0f)
 		[
 			SNew(STextBlock)
-				.Text(this, &FZoneShapePointDetails::GetLaneNumText)
+				.Text(this, &FZoneShapePointDetails::GetSelectedPointIndexText)
 				.Font(IDetailLayoutBuilder::GetDetailFont())
+		];
+	//Slot EntryTagName
+	ChildrenBuilder.AddCustomRow(LOCTEXT("EntryTagName", "Entry Tag Name"))
+		.Visibility(TAttribute<EVisibility>(this, &FZoneShapePointDetails::IsLaneProfileVisible))
+		.NameContent()
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+				.Text(LOCTEXT("EntryTagName", "Entry Tag Name"))
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+		]
+		.ValueContent()
+		.MinDesiredWidth(250.0f)
+		.MaxDesiredWidth(250.0f)
+		[
+			SNew(SEditableTextBox)
+				.Text(this, &FZoneShapePointDetails::GetSlotEntryTagText)
+				.OnTextCommitted(this, &FZoneShapePointDetails::OnSlotEntryTagChanged)
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+				
+		];
+
+	//Selected Slot Types
+	ChildrenBuilder.AddCustomRow(LOCTEXT("LaneType", "Lane Type"))
+		.Visibility(TAttribute<EVisibility>(this, &FZoneShapePointDetails::IsValidLaneSelected))
+		.NameContent()
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+				.Text(LOCTEXT("LaneType", "Lane Type"))
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+		]
+		.ValueContent()
+		.MinDesiredWidth(250.0f)
+		.MaxDesiredWidth(250.0f)
+		[
+			SNew(SComboButton)
+				.OnGetMenuContent(this, &FZoneShapePointDetails::OnGetSlotTypesContent)
+				.ContentPadding(FMargin(6.0f, 2.0f))
+				.ButtonContent()
+				[
+					SNew(STextBlock)
+						.Text(this, &FZoneShapePointDetails::GetSelectedLaneTypeText)
+						.Font(IDetailLayoutBuilder::GetDetailFont())
+				]
+		];
+
+	// SelectedTangentScale
+	ChildrenBuilder.AddCustomRow(LOCTEXT("LaneTangentScale", "LaneTangentScale"))
+		.Visibility(TAttribute<EVisibility>(this, &FZoneShapePointDetails::IsValidLaneSelected))
+		.NameContent()
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+				.Text(LOCTEXT("LaneTangentScale", "LaneTangentScale"))
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+		]
+		.ValueContent()
+		.MinDesiredWidth(375.0f)
+		.MaxDesiredWidth(375.0f)
+		[
+			SNew(SNumericEntryBox<float>)
+				.Value(this, &FZoneShapePointDetails::GetLaneTangentScale)
+				.OnValueCommitted(this, &FZoneShapePointDetails::OnSetLaneTangentScale)
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+				//.AllowSpin(true)
+		];
+
+	// Turning Angle Threashold
+	ChildrenBuilder.AddCustomRow(LOCTEXT("TurningAngleThreashold", "TurningAngleThreashold"))
+		.Visibility(TAttribute<EVisibility>(this, &FZoneShapePointDetails::IsValidLaneSelected))
+		.NameContent()
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Center)
+		[
+			SNew(STextBlock)
+				.Text(LOCTEXT("TurningAngleThreashold", "TurningAngleThreashold"))
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+		]
+		.ValueContent()
+		.MinDesiredWidth(375.0f)
+		.MaxDesiredWidth(375.0f)
+		[
+			SNew(SNumericEntryBox<float>)
+				.Value(this, &FZoneShapePointDetails::GetLaneTurningAngleThreshold) 
+				.OnValueCommitted(this, &FZoneShapePointDetails::OnSetLaneTurningAngleThreshold) 
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+				//.AllowSpin(true)
+		];
+
+	// LaneMatchTo
+	ChildrenBuilder.AddCustomRow(LOCTEXT("LaneMatchTo", "LaneMatchTo"))
+		.Visibility(TAttribute<EVisibility>(this, &FZoneShapePointDetails::IsSlotTypeManualMatch))
+		.NameContent()
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Center)
+		[
+			SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+						.Text(LOCTEXT("LaneMatchTo", "LaneMatchTo"))
+						.Font(IDetailLayoutBuilder::GetDetailFont())
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(FMargin(5.0f,0.0f))
+				[
+					//待选的目标Entry
+					SNew(SComboButton)
+						.OnGetMenuContent(this, &FZoneShapePointDetails::OnGetTargetEntryIndexContent)
+						.ContentPadding(FMargin(4.0f, 2.0f))
+						.ButtonContent()
+						[
+							SNew(STextBlock)
+								.Text(this, &FZoneShapePointDetails::GetSelectedTargetEntryIndexText)
+								.Font(IDetailLayoutBuilder::GetDetailFont())
+						]
+				]
+
+		]
+		.ValueContent()
+		.MinDesiredWidth(375.0f)
+		.MaxDesiredWidth(375.0f)
+		[
+			SNew(SComboButton)
+				.OnGetMenuContent(this, &FZoneShapePointDetails::OnGetTargetEntryLaneIndice)
+				.ContentPadding(FMargin(6.0f, 2.0f))
+				.ButtonContent()
+				[
+					SNew(STextBlock)
+						.Text(this, &FZoneShapePointDetails::GetMatchedTargetLaneText)
+						.Font(IDetailLayoutBuilder::GetDetailFont())
+				]
 		];
 }
 FText FZoneShapePointDetails::GetLaneNumText() const
@@ -472,7 +681,7 @@ FText FZoneShapePointDetails::GetLaneNumText() const
 		if (const FZoneLaneProfile* Profile = ZoneGraphSettings->GetLaneProfileByRef(ProfileRef))
 		{
 			
-			return FText::AsNumber(Profile->Lanes.Num()/2); // ��ʾ LaneNum
+			return FText::AsNumber(Profile->Lanes.Num()/2); // ��ʾ LaneNum
 		}
 	}
 
@@ -567,6 +776,81 @@ EVisibility FZoneShapePointDetails::IsLaneProfileVisible() const
 	}
 
 	return EVisibility::Collapsed;
+}
+
+EVisibility FZoneShapePointDetails::IsValidLaneSelected() const
+{
+	if(IsLaneProfileVisible()!=EVisibility::Visible)
+		return EVisibility::Collapsed;;
+	if (SelectedPoints.Num() == 0)
+		return EVisibility::Collapsed;
+
+	int32 SelecteIndex = *SelectedPoints.CreateConstIterator();
+
+	if (!ShapeComp->SlotTypes.IsValidIndex(SelecteIndex))
+	{
+		return EVisibility::Collapsed;
+	}
+	if (ShapeComp->SlotTypes[SelecteIndex].LaneSlots.IsValidIndex(SelectedLaneIndex))
+	{
+		//SelectedLaneIndex = -1;
+		return EVisibility::Visible;
+	}
+
+	return EVisibility::Collapsed;
+}
+
+EVisibility FZoneShapePointDetails::IsSlotTypeManualMatch() const
+{
+	if (ShapeComp && SelectedPoints.Num()==1)
+	{
+		int32 SelectedIndex = *SelectedPoints.CreateConstIterator();
+		if (ShapeComp->SlotTypes.IsValidIndex(SelectedIndex) && ShapeComp->SlotTypes[SelectedIndex].LaneSlots.IsValidIndex(SelectedLaneIndex))
+		{
+			const FSlotInfor& SlotInfor = ShapeComp->SlotTypes[SelectedIndex].LaneSlots[SelectedLaneIndex];
+			if (SlotInfor.Type == FZoneLaneSlotType::ManualMatch)
+			{
+				return EVisibility::Visible;
+			}
+		}
+	}
+	return EVisibility::Collapsed;
+}
+
+TOptional<float> FZoneShapePointDetails::GetLaneTangentScale() const
+{
+	if(SelectedPoints.Num() == 0)
+		return TOptional<float>();
+
+	int32 SelecteIndex = *SelectedPoints.CreateConstIterator();
+	if (ShapeComp && ShapeComp->SlotTypes.IsValidIndex(SelecteIndex))
+	{
+		const FZoneLaneSlotTypesArray& SlotTypesArray = ShapeComp->SlotTypes[SelecteIndex];
+		if(SlotTypesArray.LaneSlots.IsValidIndex(SelectedLaneIndex))
+		{
+			return SlotTypesArray.LaneSlots[SelectedLaneIndex].TangentScale;
+		}
+		
+	}
+	return TOptional<float>();
+}
+
+TOptional<float> FZoneShapePointDetails::GetLaneTurningAngleThreshold() const
+{
+	if (SelectedPoints.Num() == 1)
+	{
+		int32 SelecteIndex = *SelectedPoints.CreateConstIterator();
+		if (ShapeComp && ShapeComp->SlotTypes.IsValidIndex(SelecteIndex))
+		{
+			const FZoneLaneSlotTypesArray& SlotTypesArray = ShapeComp->SlotTypes[SelecteIndex];
+			if (SlotTypesArray.LaneSlots.IsValidIndex(SelectedLaneIndex))
+			{
+				return SlotTypesArray.LaneSlots[SelectedLaneIndex].TurnThresholdAngle;
+			}
+
+		}
+	}
+	return TOptional<float>();
 }
 
 void FZoneShapePointDetails::OnSetPosition(float NewValue, ETextCommit::Type CommitInfo, int32 Axis)
@@ -674,6 +958,62 @@ void FZoneShapePointDetails::OnSetRotationRoll(float NewValue, ETextCommit::Type
 	FComponentVisualizer::NotifyPropertyModified(ShapeComp, ShapePointsProperty);
 	UpdateValues();
 	GEditor->RedrawLevelEditingViewports(true);
+}
+
+void FZoneShapePointDetails::OnSetLaneTangentScale(float NewValue, ETextCommit::Type CommitInfo)
+{
+	int32 SelecteIndex = *SelectedPoints.CreateConstIterator();
+	if (ShapeComp && ShapeComp->SlotTypes.IsValidIndex(SelecteIndex))
+	{
+
+		FZoneLaneSlotTypesArray& SlotTypesArray = ShapeComp->SlotTypes[SelecteIndex];
+		if(SlotTypesArray.LaneSlots.IsValidIndex(SelectedLaneIndex))
+		{
+			FSlotInfor& SlotInfor = SlotTypesArray.LaneSlots[SelectedLaneIndex];
+			SlotInfor.TangentScale = NewValue;
+		}
+
+	}
+}
+
+void FZoneShapePointDetails::OnSetLaneTurningAngleThreshold(float NewValue, ETextCommit::Type CommitInfo)
+{
+	if (SelectedPoints.Num() == 1)
+	{
+		int32 SelectedIndex = *SelectedPoints.CreateConstIterator();
+		if (ShapeComp && ShapeComp->SlotTypes.IsValidIndex(SelectedIndex))
+		{
+			FZoneLaneSlotTypesArray& SlotTypesArray = ShapeComp->SlotTypes[SelectedIndex];
+			if (SlotTypesArray.LaneSlots.IsValidIndex(SelectedLaneIndex))
+			{
+				FSlotInfor& SlotInfor = SlotTypesArray.LaneSlots[SelectedLaneIndex];
+				SlotInfor.TurnThresholdAngle = NewValue;
+			}
+		}
+	}
+	return;
+}
+
+FText FZoneShapePointDetails::GetSelectedPointIndexText() const
+{
+	if(SelectedPoints.Num()==0)
+		return LOCTEXT("NoSelection", "No Selection");
+	if (SelectedPoints.Num() == 1)
+	{
+		int32 SelectedIndex = *SelectedPoints.CreateConstIterator();
+		return FText::AsNumber(SelectedIndex);
+	}
+	if (SelectedPoints.Num() > 1)
+	{
+		FString Indices;
+		for (auto Index : SelectedPoints)
+		{
+			Indices += FString::FromInt(Index) + TEXT(", ");
+		}
+		Indices.RemoveFromEnd(TEXT(", "));
+		return FText::FromString(Indices);
+	}
+	return LOCTEXT("InvalidSelection", "Invalid Selection");
 }
 
 void FZoneShapePointDetails::OnSetInnerTurnRadius(float NewValue, ETextCommit::Type CommitInfo)
@@ -1024,6 +1364,311 @@ TSharedRef<SWidget> FZoneShapePointDetails::OnGetLaneConnectionRestrictionsConte
 	}
 
 	return MenuBuilder.MakeWidget();
+}
+TSharedRef<SWidget> FZoneShapePointDetails::OnGetSlotLaneNum() const
+{
+
+	FMenuBuilder MenuBuilder(/*bInShouldCloseWindowAfterMenuSelection*/true, /*commnadlist*/nullptr);
+
+	if(SelectedPoints.Num()==0)
+	{
+		return MenuBuilder.MakeWidget();
+	}
+
+	int32 SelectedIndex = *SelectedPoints.CreateConstIterator();
+
+	if(!ShapeComp->SlotTypes.IsValidIndex(SelectedIndex))
+	{
+		UE_LOG(LogTemp, Log, TEXT("SlotTypes Num:%d"), ShapeComp->SlotTypes[SelectedIndex].LaneSlots.Num());
+		return MenuBuilder.MakeWidget();
+	}
+	for (int32 Index = 0; Index <ShapeComp->SlotTypes[SelectedIndex].LaneSlots.Num(); Index++) 
+	{
+		FUIAction ValueAction
+		(
+			FExecuteAction::CreateSP(const_cast<FZoneShapePointDetails*>(this), &FZoneShapePointDetails::OnSlotSelectedLaneIndexChanged, Index),
+			FCanExecuteAction()
+		);
+		MenuBuilder.AddMenuEntry(FText::AsNumber(Index), TAttribute<FText>(), FSlateIcon(), ValueAction, FName(), EUserInterfaceActionType::Button);
+	}
+
+	return MenuBuilder.MakeWidget();
+}
+void FZoneShapePointDetails::OnSlotSelectedLaneIndexChanged(int32 NewIndex)
+{
+	SelectedLaneIndex = NewIndex;
+	UE_LOG(LogTemp, Log, TEXT("SelectedLaneIndex:%d"), SelectedLaneIndex);
+}
+FText FZoneShapePointDetails::GetSelectedLaneTypeText() const
+{
+	int SelectedPointIndex = *SelectedPoints.CreateConstIterator();
+
+	if (ShapeComp->SlotTypes.IsValidIndex(SelectedPointIndex))
+	{
+		const FZoneLaneSlotTypesArray& SlotTypesArray = ShapeComp->SlotTypes[SelectedPointIndex];
+		if (SlotTypesArray.LaneSlots.IsValidIndex(SelectedLaneIndex))
+		{
+			FSlotInfor SlotType = SlotTypesArray.LaneSlots[SelectedLaneIndex];
+			return FText::FromString(SlotTypeToString(SlotType.Type));
+		}
+	}
+
+	return FText::FromString("Invalid LaneType");
+}
+TSharedRef<SWidget> FZoneShapePointDetails::OnGetTargetEntryIndexContent() const
+{
+	FMenuBuilder MenuBuilder(/*bInShouldCloseWindowAfterMenuSelection*/true, /*commnadlist*/nullptr);
+
+	if (SelectedPoints.Num() != 1)
+	{
+		return MenuBuilder.MakeWidget();
+	}
+
+	int32 SelectedIndex = *SelectedPoints.CreateConstIterator();
+	UE_LOG(LogTemp, Log, TEXT("NumPoints:%d"), ShapeComp->GetNumPoints());
+	for (int32 i = -1; i < ShapeComp->GetNumPoints();i++) 
+	{
+		if (i == SelectedIndex)
+			continue;
+		FUIAction ValueAction
+		(
+			FExecuteAction::CreateSP(const_cast<FZoneShapePointDetails*>(this), &FZoneShapePointDetails::OnTargetEntryIndexChanged, i),
+			FCanExecuteAction()
+		);
+		FText EntryText = (i == -1) ? LOCTEXT("ChooseAnother","Choose") : FText::AsNumber(i);
+		MenuBuilder.AddMenuEntry(EntryText, TAttribute<FText>(), FSlateIcon(), ValueAction, FName(), EUserInterfaceActionType::Button);
+	}
+
+	return MenuBuilder.MakeWidget();
+}
+void FZoneShapePointDetails::OnTargetEntryIndexChanged(int32 NewIndex)
+{
+	SelectedTargtEntryIndex = NewIndex;
+}
+FText FZoneShapePointDetails::GetSelectedTargetEntryIndexText() const
+{
+	if (SelectedTargtEntryIndex == -1)
+		return  LOCTEXT("ChooseAnother", "Choose");
+
+	if (ShapeComp->GetPoints().IsValidIndex(SelectedTargtEntryIndex))
+	{
+		if(!SelectedPoints.Contains(SelectedTargtEntryIndex))
+			return FText::AsNumber(SelectedTargtEntryIndex);
+		else
+		{
+			return  LOCTEXT("ChooseAnother", "Choose");
+		}
+	}
+	return LOCTEXT("Invalid","Invalid");
+}
+TSharedRef<SWidget> FZoneShapePointDetails::OnGetTargetEntryLaneIndice() const
+{
+	FMenuBuilder MenuBuilder(/*bInShouldCloseWindowAfterMenuSelection*/false, /*commnadlist*/nullptr);
+
+	if (SelectedPoints.Num() != 1 || !ShapeComp->SlotTypes.IsValidIndex(SelectedTargtEntryIndex))
+	{
+		return MenuBuilder.MakeWidget();
+	}
+
+	int32 SelectedIndex = *SelectedPoints.CreateConstIterator();
+	ShapeComp->GetPoints()[SelectedTargtEntryIndex].LaneProfile;
+	for (int32 i = 0; i < ; i++)
+	{
+		FUIAction ValueAction
+		(
+			FExecuteAction::CreateSP(const_cast<FZoneShapePointDetails*>(this), &FZoneShapePointDetails::OnTargetEntryLaneIndexComboChanged, i),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateSP(const_cast<FZoneShapePointDetails*>(this), &FZoneShapePointDetails::OnTargetLaneMatched, i)
+
+		);
+		MenuBuilder.AddMenuEntry(FText::AsNumber(i), TAttribute<FText>(), FSlateIcon(), ValueAction, FName(), EUserInterfaceActionType::Check);
+	}
+
+	return MenuBuilder.MakeWidget();
+}
+void FZoneShapePointDetails::OnTargetEntryLaneIndexComboChanged(const int TargetLaneIndex)
+{
+	if (!ShapeComp|| SelectedPoints.Num()!=1)
+		return;
+	
+	UE_LOG(LogTemp, Log, TEXT("Combo: SelectedLaneIndex:%d, SelectedTargetEntryIndex:%d,TargetLaneIndex:%d"), SelectedLaneIndex, SelectedTargtEntryIndex, TargetLaneIndex);
+	int32 SelectedPointdIndex = *SelectedPoints.CreateConstIterator();
+	if (!ShapeComp->SlotTypes.IsValidIndex(SelectedPointdIndex) || !ShapeComp->SlotTypes.IsValidIndex(SelectedTargtEntryIndex))
+		return;
+	FZoneLaneSlotTypesArray& SlotLanes= ShapeComp->SlotTypes[SelectedPointdIndex];
+
+	if (!SlotLanes.LaneSlots.IsValidIndex(SelectedLaneIndex))
+		return;
+
+	FSlotInfor& SourceSlotInfor = SlotLanes.LaneSlots[SelectedLaneIndex];
+	if (!SourceSlotInfor.MatchLaneIndice.Find(SelectedTargtEntryIndex))
+	{
+		SourceSlotInfor.MatchLaneIndice.Add(SelectedTargtEntryIndex, {});
+	}
+	TArray<int32>* MatchedIndice = SourceSlotInfor.MatchLaneIndice.Find(SelectedTargtEntryIndex);
+	if (!MatchedIndice)
+		return;
+	if (MatchedIndice->Contains(TargetLaneIndex))
+	{
+		MatchedIndice->Remove(TargetLaneIndex);
+		UE_LOG(LogTemp, Log, TEXT("Remove"));
+	}
+	else if (TargetLaneIndex < ShapeComp->SlotTypes[SelectedTargtEntryIndex].LaneSlots.Num())
+	{
+		MatchedIndice->Add(TargetLaneIndex);
+		MatchedIndice->Sort();
+		UE_LOG(LogTemp, Log, TEXT("Add"));
+	}
+
+}
+bool FZoneShapePointDetails::OnTargetLaneMatched(const int TargetLaneIndex) const
+{
+	if (!ShapeComp || SelectedPoints.Num() != 1)
+		return false;
+
+	int32 SelectedPointdIndex = *SelectedPoints.CreateConstIterator();
+	if (!ShapeComp->SlotTypes.IsValidIndex(SelectedPointdIndex) || !ShapeComp->SlotTypes.IsValidIndex(SelectedTargtEntryIndex))
+		return false;
+	FZoneLaneSlotTypesArray& SlotLanes = ShapeComp->SlotTypes[SelectedPointdIndex];
+
+	if (!SlotLanes.LaneSlots.IsValidIndex(SelectedLaneIndex))
+		return false;
+
+	FSlotInfor& SourceSlotInfor = SlotLanes.LaneSlots[SelectedLaneIndex];
+	if (!SourceSlotInfor.MatchLaneIndice.Find(SelectedTargtEntryIndex))
+		return false;
+	TArray<int32>* MatchedIndice = SourceSlotInfor.MatchLaneIndice.Find(SelectedTargtEntryIndex);
+	if (!MatchedIndice)
+		return false;
+
+
+	return MatchedIndice->Contains(TargetLaneIndex);
+}
+FText FZoneShapePointDetails::GetMatchedTargetLaneText() const
+{
+	
+	if (!ShapeComp || SelectedPoints.Num() != 1)
+		return LOCTEXT("Invalid","Invalid");
+
+	int32 SelectedPointdIndex = *SelectedPoints.CreateConstIterator();
+	if (!ShapeComp->SlotTypes.IsValidIndex(SelectedPointdIndex) || !ShapeComp->SlotTypes.IsValidIndex(SelectedTargtEntryIndex))
+		return  LOCTEXT("Invalid", "Invalid");
+	FZoneLaneSlotTypesArray& SlotLanes = ShapeComp->SlotTypes[SelectedPointdIndex];
+
+	if (!SlotLanes.LaneSlots.IsValidIndex(SelectedLaneIndex))
+		return  LOCTEXT("Invalid", "Invalid");
+
+	FSlotInfor& SourceSlotInfor = SlotLanes.LaneSlots[SelectedLaneIndex];
+	if (!SourceSlotInfor.MatchLaneIndice.Find(SelectedTargtEntryIndex))
+		return  LOCTEXT("Invalid", "Invalid");
+	TArray<int32>* MatchedIndice = SourceSlotInfor.MatchLaneIndice.Find(SelectedTargtEntryIndex);
+	if (!MatchedIndice)
+		return LOCTEXT("None", "None");
+
+	if (MatchedIndice->Num() == 0)
+		return LOCTEXT("None","None");
+	
+	FString MatchedIndiceText;
+	for (auto Index : *MatchedIndice)
+	{
+		MatchedIndiceText += FString::FromInt(Index) + TEXT(",");
+	}
+	MatchedIndiceText.RemoveFromEnd(TEXT(","));
+	
+	return FText::FromString(MatchedIndiceText);
+}
+void FZoneShapePointDetails::OnSlotTypesChanged(const FZoneLaneSlotType NewSlotType)
+{
+	for (auto Index : SelectedPoints)
+	{
+		UE_LOG(LogTemp, Log, TEXT("ComboSlotType:%s,PointIndex:%d"), *SlotTypeToString(NewSlotType), Index);
+		if (ShapeComp->SlotTypes.IsValidIndex(Index))
+		{
+			FZoneLaneSlotTypesArray& SlotTypesArray = ShapeComp->SlotTypes[Index];
+			if (SlotTypesArray.LaneSlots.IsValidIndex(SelectedLaneIndex))
+			{
+				FSlotInfor& SlotType = SlotTypesArray.LaneSlots[SelectedLaneIndex];
+				SlotType.Type = NewSlotType;
+			}
+		}
+	}
+	
+}
+
+//获取Slot类型下拉菜单内容
+TSharedRef<SWidget> FZoneShapePointDetails::OnGetSlotTypesContent() const
+{
+	UEnum* Enum = StaticEnum<FZoneLaneSlotType>();
+	check(Enum);
+
+	FMenuBuilder MenuBuilder(/*bInShouldCloseWindowAfterMenuSelection*/true, /*commnadlist*/nullptr);
+
+	for (int32 Index = 0; Index < Enum->NumEnums() - 1; Index++) // -1 to prevent MAX from showing up.
+	{
+		if (Enum->HasMetaData(TEXT("Hidden"), Index))
+		{
+			continue;
+		}
+		
+		const FZoneLaneSlotType Value = (FZoneLaneSlotType)Enum->GetValueByIndex(Index);
+		if (Value == FZoneLaneSlotType::None)
+		{
+			continue;
+		}
+
+		FUIAction ValueAction
+		(
+			FExecuteAction::CreateSP(const_cast<FZoneShapePointDetails*>(this), &FZoneShapePointDetails::OnSlotTypesChanged, Value),
+			FCanExecuteAction()
+		);
+		MenuBuilder.AddMenuEntry(Enum->GetDisplayNameTextByIndex(Index), TAttribute<FText>(), FSlateIcon(), ValueAction, FName(), EUserInterfaceActionType::Check);
+	}
+
+	return MenuBuilder.MakeWidget();
+}
+
+bool FZoneShapePointDetails::IsSlotTypesSet(const FZoneLaneSlotType Value) const
+{
+	//UE_LOG(LogTemp, Log, TEXT("CheckSlotType:%s"), *SlotTypeToString(Value));
+	return true;
+}
+
+FText FZoneShapePointDetails::GetSelectedLaneIndexText() const
+{
+	int32 SelecteIndex = *SelectedPoints.CreateConstIterator();
+
+	if (!ShapeComp->SlotTypes.IsValidIndex(SelecteIndex))
+	{
+		return LOCTEXT("Invalid", "Invalid");
+	}
+	return FText::AsNumber(SelectedLaneIndex);
+}
+
+FText FZoneShapePointDetails::GetSlotEntryTagText() const
+{
+	if (SelectedPoints.Num() == 0 || !ShapeComp)
+		return LOCTEXT("NoSelection", "No Selection");
+	if (SelectedPoints.Num() == 1)
+	{
+		int32 SelectedIndex = *SelectedPoints.CreateConstIterator();
+		return FText::FromName(ShapeComp->GetPoints()[SelectedIndex].EntryTag);
+	}
+	if (SelectedPoints.Num() > 1)
+	{
+		return LOCTEXT("MultipleValues","MultipleValues");
+	}
+	return FText();
+}
+
+void FZoneShapePointDetails::OnSlotEntryTagChanged(const FText& NewEntryTag,ETextCommit::Type CommitInfo)
+{
+	FString CommittedTextStr = NewEntryTag.ToString();
+	if (SelectedPoints.Num() == 1)
+	{
+		int32 SelectedIndex = *SelectedPoints.CreateConstIterator();
+		ShapeComp->GetMutablePoints()[SelectedIndex].EntryTag = CommittedTextStr.IsEmpty()?NAME_None:FName(*CommittedTextStr);
+	}
+
 }
 
 bool FZoneShapePointDetails::OnIsLaneConnectionRestrictionsSet(const EZoneShapeLaneConnectionRestrictions Value) const
