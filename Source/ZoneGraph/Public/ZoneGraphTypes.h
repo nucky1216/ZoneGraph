@@ -69,8 +69,6 @@ struct ZONEGRAPH_API FSlotInfor
 
 	UPROPERTY(Category=Lane,EditAnywhere)
 	int32 SlotIndex;
-
-
 };
 
 //SlotTypesArray
@@ -80,6 +78,9 @@ struct ZONEGRAPH_API FZoneLaneSlotTypesArray
 	GENERATED_BODY()
 	UPROPERTY(Category = Lane, EditAnywhere)
 	TArray<FSlotInfor> LaneSlots;
+
+	int32 CurEntryID = -1;
+	TMap<int32, TArray<FSlotInfor>> ExtraEntrySlots;
 };
 
 

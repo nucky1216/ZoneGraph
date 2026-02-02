@@ -1472,8 +1472,39 @@ TSharedRef<SWidget> FZoneShapePointDetails::OnGetTargetEntryLaneIndice() const
 
 	int32 SelectedIndex = *SelectedPoints.CreateConstIterator();
 	ShapeComp->GetPoints()[SelectedTargtEntryIndex].LaneProfile;
-	for (int32 i = 0; i < ; i++)
+
+	const UZoneGraphSettings* ZoneGraphSettings = GetDefault<UZoneGraphSettings>();
+	TArray<FZoneLaneProfile> LaneProfilesArray;
+	ShapeComp->GetPolygonLaneProfiles(LaneProfilesArray);
+	const FZoneLaneProfile& CurLaneProfile = LaneProfilesArray[SelectedTargtEntryIndex];
+	const FZoneLaneProfile* PointLaneProfile = ZoneGraphSettings->GetLaneProfileByID(CurLaneProfile.ID);
+
+	const bool& bPointReverseLaneProfile = ShapeComp->GetPoints()[SelectedTargtEntryIndex].bReverseLaneProfile;
+
+	int32 i = 0;
+	for (auto Lane:PointLaneProfile->Lanes)
 	{
+
+		//Debug
+		FString DebugStr;
+		switch (Lane.Direction)
+		{
+		case EZoneLaneDirection::Forward:
+			DebugStr = "Forward";
+			break;
+		case EZoneLaneDirection::Backward:
+			DebugStr = "Backward";
+			break;
+		case EZoneLaneDirection::None:
+			DebugStr = "None";
+			break;
+		}
+		UE_LOG(LogTemp, Log, TEXT("Lane Index:%d, Direction:%s"), i, *DebugStr);
+
+
+		if ((Lane.Direction == EZoneLaneDirection::Forward && !bPointReverseLaneProfile) ||
+			(Lane.Direction == EZoneLaneDirection::Backward && bPointReverseLaneProfile))
+			continue;
 		FUIAction ValueAction
 		(
 			FExecuteAction::CreateSP(const_cast<FZoneShapePointDetails*>(this), &FZoneShapePointDetails::OnTargetEntryLaneIndexComboChanged, i),
@@ -1482,6 +1513,7 @@ TSharedRef<SWidget> FZoneShapePointDetails::OnGetTargetEntryLaneIndice() const
 
 		);
 		MenuBuilder.AddMenuEntry(FText::AsNumber(i), TAttribute<FText>(), FSlateIcon(), ValueAction, FName(), EUserInterfaceActionType::Check);
+		i++;
 	}
 
 	return MenuBuilder.MakeWidget();
@@ -1508,12 +1540,16 @@ void FZoneShapePointDetails::OnTargetEntryLaneIndexComboChanged(const int Target
 	TArray<int32>* MatchedIndice = SourceSlotInfor.MatchLaneIndice.Find(SelectedTargtEntryIndex);
 	if (!MatchedIndice)
 		return;
+
+	TArray<FZoneLaneProfile> LaneProfiles;
+	ShapeComp->GetPolygonLaneProfiles(LaneProfiles);
+	const FZoneLaneProfile& Profile = LaneProfiles[SelectedTargtEntryIndex];
 	if (MatchedIndice->Contains(TargetLaneIndex))
 	{
 		MatchedIndice->Remove(TargetLaneIndex);
 		UE_LOG(LogTemp, Log, TEXT("Remove"));
 	}
-	else if (TargetLaneIndex < ShapeComp->SlotTypes[SelectedTargtEntryIndex].LaneSlots.Num())
+	else if (TargetLaneIndex < Profile.Lanes.Num())
 	{
 		MatchedIndice->Add(TargetLaneIndex);
 		MatchedIndice->Sort();
