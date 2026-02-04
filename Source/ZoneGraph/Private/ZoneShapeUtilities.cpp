@@ -1279,7 +1279,7 @@ static void AppendLaneConnectionCandidates(TArray<FLaneConnectionCandidate>& Can
 				FSlotInfor SlotInfo;
 				
 				//UE_LOG(LogTemp, Log, TEXT("* Source Index:%d, DestIdx:%d,Source SlotIndex:%d,Slot EntryId:%d, SourceIdx:%d,CurLaneSlotTypes.Num():%d"), SourceSlot.Index, DestIdx, SourceSlot.SlotIndex, SourceSlot.EntryID, SourceIdx, CurLaneSlotTypes.Num());
-				if (SourceSlot.SlotIndex< CurLaneSlotTypes.Num() )
+				if (CurLaneSlotTypes.IsValidIndex(SourceSlot.SlotIndex)&& DestSlots.IsValidIndex(DestIdx))
 				{					
 					const FLaneConnectionSlot& DestSlot = DestSlots[DestIdx];
 					SlotInfo = CurLaneSlotTypes[SourceSlot.SlotIndex];
@@ -1989,6 +1989,8 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 		Lane.StartEntryId = SourceSlot.EntryID;
 		Lane.EndEntryId = DestSlot.EntryID;
 		
+		Lane.StartEntryTag = Source.Point.EntryTag;
+
 		Lane.TurnType = Cand.SlotInfo.Type;
 		// Merge values from descriptors.
 		Lane.Width = SourceSlot.LaneDesc.Width; // Copy over source width, source and dest lane widths are the same.
@@ -2193,20 +2195,21 @@ void TessellatePolygonShape(TConstArrayView<FZoneShapePoint> Points, TArray<FZon
 			Destinations.Emplace(DestPoint, DestLaneProfile, (uint16)DestIdx, OutgoingConnections[DestIdx], IncomingConnections[DestIdx]);
 		}
 
-		if (SourceIdx<SlotTypes.Num())
+		if (SlotTypes.IsValidIndex(SourceIdx))
 		{
 			SlotsType = SlotTypes[SourceIdx];
 			SlotsType.CurEntryID = SourceIdx;
 			for (uint16 NextSourceIdx = SourceIdx+1; NextSourceIdx < Points.Num(); NextSourceIdx++)
 			{
 				const FZoneShapePoint& NextSourcePoint = Points[NextSourceIdx];
-				if(NextSourcePoint.EntryTag==SourcePoint.EntryTag)
+				if(SlotTypes.IsValidIndex(NextSourceIdx) &&NextSourcePoint.EntryTag==SourcePoint.EntryTag)
 					SlotsType.ExtraEntrySlots.Add(NextSourceIdx, SlotTypes[NextSourceIdx].LaneSlots);
 			}
 			
 		}
 		else {
 			UE_LOG(LogTemp, Warning, TEXT("Get Mismatched SlotTypes.Please Initialize SlotTypes Again!"));
+			return;
 		}
 		
 		// Connect source to destinations.
