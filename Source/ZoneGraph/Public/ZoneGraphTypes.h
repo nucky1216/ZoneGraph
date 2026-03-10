@@ -45,6 +45,7 @@ inline FString SlotTypeToString(FZoneLaneSlotType Value)
 	case FZoneLaneSlotType::Custom:          return TEXT("Custom");
 	case FZoneLaneSlotType::ManualMatch:     return TEXT("ManualMatch");
 	default:                                 return TEXT("Unknown");
+
 	}
 }
 USTRUCT(BlueprintType)
@@ -508,7 +509,8 @@ struct ZONEGRAPH_API FZoneLaneData
 	// Source data entry ID.
 	UPROPERTY()
 	uint16 EndEntryId = 0;
-
+	UPROPERTY()
+	FName StartEntryTag;
 	UPROPERTY()
 	FZoneLaneSlotType TurnType = FZoneLaneSlotType::Straight;
 };
