@@ -86,13 +86,16 @@ public:
 	*/
 	static void BuildSingleShape(const UZoneShapeComponent& ShapeComp, const FMatrix& LocalToWorld, FZoneGraphStorage& OutZoneStorage);
 
+	/** 连接车道：按端点位置匹配生成 LaneLinks。
+	 *  与编辑器烘焙走同一条实现，公开给运行时重建调用。 */
+	static void ConnectLanes(TArray<FZoneShapeLaneInternalLink>& InternalLinks, FZoneGraphStorage& OutZoneStorage);
+
 protected:
 	void Build(AZoneGraphData& ZoneGraphData);
 	void RequestRebuild();
 	void OnLaneProfileChanged(const FZoneLaneProfileRef& ChangedLaneProfileRef);
 	uint32 CalculateCombinedShapeHash(const AZoneGraphData& ZoneGraphData) const;
 	static void AppendShapeToZoneStorage(const UZoneShapeComponent& ShapeComp, const FMatrix& LocalToWorld, FZoneGraphStorage& OutZoneStorage, TArray<FZoneShapeLaneInternalLink>& OutInternalLinks, FZoneGraphBuildData* InBuildData = nullptr);
-	static void ConnectLanes(TArray<FZoneShapeLaneInternalLink>& InternalLinks, FZoneGraphStorage& OutZoneStorage);
 
 	UPROPERTY(Transient)
 	TArray<FZoneGraphBuilderRegisteredComponent> ShapeComponents;
