@@ -26,6 +26,12 @@ namespace UnrealBuildTool.Rules
 				PrivateDependencyModuleNames.Add("EditorFramework");
 				PrivateDependencyModuleNames.Add("UnrealEd");
 			}
+
+			// 开发期构建才编入 automation test（Private/Tests 下的测试由 WITH_DEV_AUTOMATION_TESTS 守卫）
+			if (Target.bBuildDeveloperTools || (Target.Configuration != UnrealTargetConfiguration.Shipping && Target.Configuration != UnrealTargetConfiguration.Test))
+			{
+				PrivateDependencyModuleNames.Add("AutomationTest");
+			}
 		}
 	}
 }
