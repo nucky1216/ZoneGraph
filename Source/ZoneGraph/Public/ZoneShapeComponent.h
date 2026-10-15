@@ -181,7 +181,7 @@ public:
 #endif
 
 public:
-	UPROPERTY(Category = Zone, EditAnywhere, BlueprintReadWrite)
+	UPROPERTY(Category = Zone, EditAnywhere, BlueprintReadWrite, meta=(IncludeInHash))
 	TArray<FZoneLaneSlotTypesArray> SlotTypes;
 
 

@@ -501,6 +501,10 @@ struct ZONEGRAPH_API FZoneLaneData
 	UPROPERTY()
 	uint16 EndEntryId = 0;
 
+	// 来源车道槽索引：该车道来自 SlotTypes[StartEntryId].LaneSlots 的第几条。
+	UPROPERTY()
+	uint16 SourceSlotIndex = 0;
+
 	UPROPERTY()
 	FZoneLaneSlotType TurnType = FZoneLaneSlotType::Straight;
 };

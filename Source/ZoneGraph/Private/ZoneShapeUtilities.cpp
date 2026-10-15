@@ -1929,7 +1929,10 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 		// Store which inputs points (indicated as entry ID) corresponds to the lane start/end point.
 		Lane.StartEntryId = SourceSlot.EntryID;
 		Lane.EndEntryId = DestSlot.EntryID;
-		
+		// 来源车道槽索引：SourceSlot.Index 即该入口内“朝多边形内部”车道的序号，
+		// 与 ConnectionFilter 处 SlotTypes.LaneSlots[SourceSlot.Index] 用的是同一个索引。
+		Lane.SourceSlotIndex = (uint16)SourceSlot.Index;
+
 		Lane.TurnType = Cand.SlotInfo.Type;
 		// Merge values from descriptors.
 		Lane.Width = SourceSlot.LaneDesc.Width; // Copy over source width, source and dest lane widths are the same.
