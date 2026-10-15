@@ -48,8 +48,12 @@ struct ZONEGRAPH_API FSlotInfor
 {
 	GENERATED_BODY()
 
+	// 以下成员原先都没有默认初始化器。ZoneShapeUtilities.cpp:1254-1269 在 SourceSlot.Index
+	// 越出 SlotTypes.LaneSlots 范围时会跳过赋值与 ConnectionFilter，直接把未初始化的 SlotInfo
+	// 交给 AddOrUpdateConnection，导致 FZoneLaneData::TurnType 写入栈上垃圾（实测表现为 96/160/112/176
+	// 这类非法枚举值，且同一份关卡数据每次重建结果不同）。补上默认值，至少让行为确定。
 	UPROPERTY(Category = Lane, EditAnywhere)
-	FZoneLaneSlotType Type;
+	FZoneLaneSlotType Type = FZoneLaneSlotType::Straight;
 
 	UPROPERTY(Category = Lane, EditAnywhere)
 	float TangentScale=1.0;
@@ -58,10 +62,10 @@ struct ZONEGRAPH_API FSlotInfor
 	float TurnThresholdAngle=25.0;
 
 	UPROPERTY(Category = Lane, EditAnywhere)
-	int32 EntryID;
+	int32 EntryID = 0;
 
 	UPROPERTY(Category=Lane,EditAnywhere)
-	int32 SlotIndex;
+	int32 SlotIndex = 0;
 
 
 };
@@ -1087,9 +1091,16 @@ struct ZONEGRAPH_API FZoneShapeSnapshot
 	UPROPERTY()
 	EZoneShapePolygonRoutingType PolygonRoutingType = EZoneShapePolygonRoutingType::Arcs;
 
-	/** 作者画的点（未做形状间端点吸附调整） */
+	/** 作者画的点（未做形状间端点吸附调整），编辑模型以此为真源 */
 	UPROPERTY()
 	TArray<FZoneShapePoint> Points;
+
+	/** 供生成用的点：烘焙时已应用形状间端点吸附（connector 点对齐到所连接形状）。
+	 *  重建必须用它 —— 实测关卡里的形状确实配了 connector 连接，跳过吸附会让重建出的几何
+	 *  与烘焙结果差几十到上百厘米，进而使 ConnectLanes 的 2cm 精确匹配大量失效。
+	 *  为空时（例如尚未重新烘焙）退回 Points。 */
+	UPROPERTY()
+	TArray<FZoneShapePoint> AdjustedPoints;
 
 	/** 各入口的车道槽约束。FSlotInfor 必须整份保留：ConnectionFilter 会读 TangentScale 与 TurnThresholdAngle */
 	UPROPERTY()

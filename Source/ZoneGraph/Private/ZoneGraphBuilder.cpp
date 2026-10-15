@@ -317,6 +317,98 @@ void FZoneGraphBuilder::BuildSingleShape(const UZoneShapeComponent& ShapeComp, c
 	ConnectLanes(InternalLinks, OutZoneStorage);
 }
 
+/** 计算形状的点经过形状间端点吸附后的结果：connector 点会与所连接形状的对应 connector 对齐。
+ *  原本内联在 AppendShapeToZoneStorage 里，提取出来供烘焙与快照共用，
+ *  保证「烘焙实际使用的点」与「存进快照的点」永远同源。 */
+static void GetAdjustedShapePoints(const UZoneShapeComponent& ShapeComp, TArray<FZoneShapePoint>& OutPoints)
+{
+	OutPoints.Reset();
+	OutPoints.Append(ShapeComp.GetPoints());
+
+	TConstArrayView<FZoneShapeConnector> ShapeConnectors = ShapeComp.GetShapeConnectors();
+	TConstArrayView<FZoneShapeConnection> ConnectedShapes = ShapeComp.GetConnectedShapes();
+
+	if (ConnectedShapes.Num() != ShapeConnectors.Num())
+	{
+		return;
+	}
+
+	FTransform WorldToSource = ShapeComp.GetComponentTransform().Inverse();
+
+	// The points that are connectors will be moved so that they align perfectly with the connect shape's geometry.
+	for (int32 i = 0; i < ShapeConnectors.Num(); i++)
+	{
+		const FZoneShapeConnector& SourceConnector = ShapeConnectors[i];
+		const FZoneShapeType SourceShapeType = ShapeComp.GetShapeType();
+
+		const FZoneShapeConnection& Connection = ConnectedShapes[i];
+		if (const UZoneShapeComponent* DestShapeComp = Connection.ShapeComponent.Get())
+		{
+			TConstArrayView<FZoneShapeConnector> DestConnectors = DestShapeComp->GetShapeConnectors();
+			check(Connection.ConnectorIndex < DestConnectors.Num());
+			const FZoneShapeConnector& DestConnector = DestConnectors[Connection.ConnectorIndex];
+			const FZoneShapeType DestShapeType = DestShapeComp->GetShapeType();
+
+			// When connecting spline to polygon, only adjust the polygon, otherwise adjust both shapes equally.
+			float BlendFactor = 1.0f;
+			if (SourceShapeType == FZoneShapeType::Spline)
+			{
+				if (DestShapeType == FZoneShapeType::Spline)
+				{
+					BlendFactor = 0.5f;
+				}
+				else // Polygon
+				{
+					BlendFactor = 0.0f;
+				}
+			}
+			else // Polygon
+			{
+				if (DestShapeType == FZoneShapeType::Spline)
+				{
+					BlendFactor = 1.0f;
+				}
+				else // Polygon
+				{
+					BlendFactor = 0.5f;
+				}
+			}
+
+			if (BlendFactor > 0.0f)
+			{
+				// Convert dest position and normal to source space
+				const FTransform DestToSource = DestShapeComp->GetComponentTransform() * WorldToSource;
+				const FVector LocalDestPosition = DestToSource.TransformPosition(DestConnector.Position);
+				const FVector LocalDestNormal = DestToSource.TransformVector(DestConnector.Normal);
+				const FVector LocalDestUp = DestToSource.TransformVector(DestConnector.Up);
+
+				const FVector NewPosition = FMath::Lerp(SourceConnector.Position, LocalDestPosition, BlendFactor);
+				const FVector NewNormal = FMath::Lerp(SourceConnector.Normal, -LocalDestNormal, BlendFactor).GetSafeNormal();
+				const FVector NewUp = FMath::Lerp(SourceConnector.Up, LocalDestUp, BlendFactor).GetSafeNormal();
+
+				if (SourceShapeType == FZoneShapeType::Spline)
+				{
+					// Adjust spline extremity.
+					FZoneShapePoint& Point = OutPoints[SourceConnector.PointIndex];
+					Point.Position = NewPosition;
+					// Connector and spline end points the same direction as spline, as connectors point out, spline start needs reversing.
+					const float FlipNormal = SourceConnector.PointIndex == 0 ? -1.0f : 1.0f;
+					Point.SetRotationFromForwardAndUp(NewNormal * FlipNormal, NewUp);
+				}
+				else
+				{
+					// Adjust polygon lane segment.
+					FZoneShapePoint& Point = OutPoints[SourceConnector.PointIndex];
+					check(Point.Type == FZoneShapePointType::LaneProfile);
+					Point.Position = NewPosition;
+					// Connector normals point away from the shape, lane profile points rotations point in, need to reverse.
+					Point.SetRotationFromForwardAndUp(-NewNormal, NewUp);
+				}
+			}
+		}
+	}
+}
+
 /** 从形状组件提取作者层数据快照。
  *  取值口径与 AppendShapeToZoneStorage 保持一致；profile 在此一次性解析，
  *  运行时重建因此可以完全脱离 UZoneGraphSettings。 */
@@ -326,6 +418,7 @@ static FZoneShapeSnapshot MakeShapeSnapshot(const UZoneShapeComponent& ShapeComp
 	Snapshot.ShapeType = ShapeComp.GetShapeType();
 	Snapshot.PolygonRoutingType = ShapeComp.GetPolygonRoutingType();
 	Snapshot.Points.Append(ShapeComp.GetPoints());
+	GetAdjustedShapePoints(ShapeComp, Snapshot.AdjustedPoints);
 	Snapshot.SlotTypes.Append(ShapeComp.SlotTypes);
 	Snapshot.bReverseLaneProfile = ShapeComp.IsLaneProfileReversed();
 	Snapshot.Tags = ShapeComp.GetTags();
@@ -349,87 +442,8 @@ void FZoneGraphBuilder::AppendShapeToZoneStorage(const UZoneShapeComponent& Shap
 												 FZoneGraphBuildData* InBuildData)
 {
 	// Adjust polygon points based on connections.
-	TArray<FZoneShapePoint> AdjustedPoints(ShapeComp.GetPoints());
-	TConstArrayView<FZoneShapeConnector> ShapeConnectors = ShapeComp.GetShapeConnectors();
-	TConstArrayView<FZoneShapeConnection> ConnectedShapes = ShapeComp.GetConnectedShapes();
-
-	if (ConnectedShapes.Num() == ShapeConnectors.Num())
-	{
-		FTransform WorldToSource = ShapeComp.GetComponentTransform().Inverse();
-
-		// The points that are connectors will be moved so that they align perfectly with the connect shape's geometry.
-		for (int32 i = 0; i < ShapeConnectors.Num(); i++)
-		{
-			const FZoneShapeConnector& SourceConnector = ShapeConnectors[i];
-			const FZoneShapeType SourceShapeType = ShapeComp.GetShapeType();
-
-			const FZoneShapeConnection& Connection = ConnectedShapes[i];
-			if (const UZoneShapeComponent* DestShapeComp = Connection.ShapeComponent.Get())
-			{
-				TConstArrayView<FZoneShapeConnector> DestConnectors = DestShapeComp->GetShapeConnectors();
-				check(Connection.ConnectorIndex < DestConnectors.Num());
-				const FZoneShapeConnector& DestConnector = DestConnectors[Connection.ConnectorIndex];
-				const FZoneShapeType DestShapeType = DestShapeComp->GetShapeType();
-
-				// When connecting spline to polygon, only adjust the polygon, otherwise adjust both shapes equally.
-				float BlendFactor = 1.0f;
-				if (SourceShapeType == FZoneShapeType::Spline)
-				{
-					if (DestShapeType == FZoneShapeType::Spline)
-					{
-						BlendFactor = 0.5f;
-					}
-					else // Polygon
-					{
-						BlendFactor = 0.0f;
-					}
-				}
-				else // Polygon
-				{
-					if (DestShapeType == FZoneShapeType::Spline)
-					{
-						BlendFactor = 1.0f;
-					}
-					else // Polygon
-					{
-						BlendFactor = 0.5f;
-					}
-				}
-
-				if (BlendFactor > 0.0f)
-				{
-					// Convert dest position and normal to source space
-					const FTransform DestToSource = DestShapeComp->GetComponentTransform() * WorldToSource;
-					const FVector LocalDestPosition = DestToSource.TransformPosition(DestConnector.Position);
-					const FVector LocalDestNormal = DestToSource.TransformVector(DestConnector.Normal);
-					const FVector LocalDestUp = DestToSource.TransformVector(DestConnector.Up);
-
-					const FVector NewPosition = FMath::Lerp(SourceConnector.Position, LocalDestPosition, BlendFactor);
-					const FVector NewNormal = FMath::Lerp(SourceConnector.Normal, -LocalDestNormal, BlendFactor).GetSafeNormal();
-					const FVector NewUp = FMath::Lerp(SourceConnector.Up, LocalDestUp, BlendFactor).GetSafeNormal();
-
-					if (SourceShapeType == FZoneShapeType::Spline)
-					{
-						// Adjust spline extremity.
-						FZoneShapePoint& Point = AdjustedPoints[SourceConnector.PointIndex];
-						Point.Position = NewPosition;
-						// Connector and spline end points the same direction as spline, as connectors point out, spline start needs reversing.
-						const float FlipNormal = SourceConnector.PointIndex == 0 ? -1.0f : 1.0f;
-						Point.SetRotationFromForwardAndUp(NewNormal * FlipNormal, NewUp);
-					}
-					else
-					{
-						// Adjust polygon lane segment.
-						FZoneShapePoint& Point = AdjustedPoints[SourceConnector.PointIndex];
-						check(Point.Type == FZoneShapePointType::LaneProfile);
-						Point.Position = NewPosition;
-						// Connector normals point away from the shape, lane profile points rotations point in, need to reverse.
-						Point.SetRotationFromForwardAndUp(-NewNormal, NewUp);
-					}
-				}
-			}
-		}
-	}
+	TArray<FZoneShapePoint> AdjustedPoints;
+	GetAdjustedShapePoints(ShapeComp, AdjustedPoints);
 
 	int32 ZoneIndex = OutZoneStorage.Zones.Num();
 	if (ShapeComp.GetShapeType() == FZoneShapeType::Spline)
