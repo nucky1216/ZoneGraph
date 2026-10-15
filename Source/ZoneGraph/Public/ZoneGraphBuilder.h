@@ -90,6 +90,11 @@ public:
 	 *  与编辑器烘焙走同一条实现，公开给运行时重建调用。 */
 	static void ConnectLanes(TArray<FZoneShapeLaneInternalLink>& InternalLinks, FZoneGraphStorage& OutZoneStorage);
 
+	/** 收尾三步：连接所有形状的车道 → 算整体包围盒 → 重建 BV-tree。
+	 *  烘焙（Build）与运行时重建（FRoadNetworkRebuilder）共用，保证两条路径产出的 storage 同构。
+	 *  注意：不触碰 ZoneStorage.DataHandle。 */
+	static void FinalizeStorage(TArray<FZoneShapeLaneInternalLink>& InternalLinks, FZoneGraphStorage& OutZoneStorage);
+
 protected:
 	void Build(AZoneGraphData& ZoneGraphData);
 	void RequestRebuild();

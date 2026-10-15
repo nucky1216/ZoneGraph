@@ -27,6 +27,15 @@ namespace
 				? TConstArrayView<FZoneShapePoint>(Snapshot.AdjustedPoints)
 				: TConstArrayView<FZoneShapePoint>(Snapshot.Points);
 
+		// 退化输入守卫：FlattenSplineSegments 第一件事就是取 Points[0]（ZoneShapeUtilities.cpp:634），
+		// CalculateEdgeNormals 还要求 Points.Num() > 1（:716），点数不足会直接越界崩溃。
+		// 烘焙路径同样会崩（既有缺陷），但重建是运行时入口、输入将来来自存档或编辑模型，必须自己拦住。
+		if (Snapshot.ShapeType == FZoneShapeType::Spline && ShapePoints.Num() < 2)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("重建跳过：spline 快照点数不足（%d < 2）"), ShapePoints.Num());
+			return;
+		}
+
 		if (Snapshot.ShapeType == FZoneShapeType::Spline)
 		{
 			if (Snapshot.LaneProfiles.Num() == 0)
@@ -91,6 +100,13 @@ void FRoadNetworkRebuilder::Rebuild(TConstArrayView<FZoneShapeSnapshot> Snapshot
 {
 	OutStorage.Reset();
 
+	if (Snapshots.Num() == 0)
+	{
+		// 静默产出空 storage 是危险的：将来提交流程若拿它替换运行时 storage，整个路网会无声消失。
+		UE_LOG(LogTemp, Warning,
+			TEXT("重建：快照为空，产出空 storage。若这不是预期输入，说明该 AZoneGraphData 的 ShapeSnapshots 尚未由烘焙刷新。"));
+	}
+
 	TArray<FZoneShapeLaneInternalLink> InternalLinks;
 
 	for (const FZoneShapeSnapshot& Snapshot : Snapshots)
@@ -98,18 +114,8 @@ void FRoadNetworkRebuilder::Rebuild(TConstArrayView<FZoneShapeSnapshot> Snapshot
 		AppendSnapshotToStorage(Snapshot, OutStorage, InternalLinks);
 	}
 
-	// 所有形状的候选项一次性连接（对照 FZoneGraphBuilder::Build 的 ZoneGraphBuilder.cpp:483-496）
-	FZoneGraphBuilder::ConnectLanes(InternalLinks, OutStorage);
-
-	// 整体包围盒（对照 ZoneGraphBuilder.cpp:499-503）
-	OutStorage.Bounds = FBox(ForceInit);
-	for (const FZoneData& Zone : OutStorage.Zones)
-	{
-		OutStorage.Bounds += Zone.Bounds;
-	}
-
-	// 按 zone 边界重建 BV-tree（对照 ZoneGraphBuilder.cpp:506，以及 ZoneGraphData.cpp:99 的加载期兜底）
-	OutStorage.ZoneBVTree.Build(MakeStridedView(OutStorage.Zones, &FZoneData::Bounds));
+	// 与烘焙路径共用同一段收尾逻辑（连接 → 包围盒 → BV-tree），保证两条路径产出的 storage 同构
+	FZoneGraphBuilder::FinalizeStorage(InternalLinks, OutStorage);
 }
 
 // ============================================================================
@@ -219,6 +225,45 @@ namespace
 			}
 		}
 
+		// 上向量 / 切向量：与 LanePoints 同批添加（Tessellate 内部填），只比数量会漏掉真实差异，
+		// 而它们是车辆朝向与渲染朝向的来源。这里逐点比内容。
+		int32 UpDeviations = 0, TangentDeviations = 0;
+		const int32 UpCompareCount = FMath::Min(Baked.LaneUpVectors.Num(), Rebuilt.LaneUpVectors.Num());
+		for (int32 i = 0; i < UpCompareCount; ++i)
+		{
+			if (!Baked.LaneUpVectors[i].Equals(Rebuilt.LaneUpVectors[i], 0.1f))
+			{
+				++UpDeviations;
+			}
+		}
+		const int32 TangentCompareCount = FMath::Min(Baked.LaneTangentVectors.Num(), Rebuilt.LaneTangentVectors.Num());
+		for (int32 i = 0; i < TangentCompareCount; ++i)
+		{
+			if (!Baked.LaneTangentVectors[i].Equals(Rebuilt.LaneTangentVectors[i], 0.1f))
+			{
+				++TangentDeviations;
+			}
+		}
+
+		// zone 边界点与 lane 进度：同样补内容比对
+		int32 BoundaryDeviations = 0, ProgressionDeviations = 0;
+		const int32 BoundaryCompareCount = FMath::Min(Baked.BoundaryPoints.Num(), Rebuilt.BoundaryPoints.Num());
+		for (int32 i = 0; i < BoundaryCompareCount; ++i)
+		{
+			if (!Baked.BoundaryPoints[i].Equals(Rebuilt.BoundaryPoints[i], 0.1f))
+			{
+				++BoundaryDeviations;
+			}
+		}
+		const int32 ProgressionCompareCount = FMath::Min(Baked.LanePointProgressions.Num(), Rebuilt.LanePointProgressions.Num());
+		for (int32 i = 0; i < ProgressionCompareCount; ++i)
+		{
+			if (!FMath::IsNearlyEqual(Baked.LanePointProgressions[i], Rebuilt.LanePointProgressions[i], 0.1f))
+			{
+				++ProgressionDeviations;
+			}
+		}
+
 		const int32 LinkCompareCount = FMath::Min(Baked.LaneLinks.Num(), Rebuilt.LaneLinks.Num());
 		for (int32 i = 0; i < LinkCompareCount; ++i)
 		{
@@ -235,10 +280,14 @@ namespace
 			}
 		}
 
-		// 汇总：先看这一行判断问题属于哪一类
+		// 汇总：先看这一行判断问题属于哪一类。
+		// **所有分类都必须计入 Mismatches** —— 否则会出现「汇总报 0 处但实际有差异」的假绿，
+		// 而这条汇总数字正是验收判据本身（本工具曾经漏算 link 两类，已修）。
 		UE_LOG(LogTemp, Warning,
-			TEXT("[重建对比] 差异分类：lane属性 %d / 点区间 %d / link区间 %d / zone包围盒 %d / 点位置超差 %d（最大偏差 %.2f cm @ 点 %d）/ link内容 %d"),
-			AttrMismatch, PointRangeMismatch, LinkRangeMismatch, ZoneBoundsMismatch, Deviations, MaxDeviation, MaxDeviationIndex, LinkMismatch);
+			TEXT("[重建对比] 差异分类：lane属性 %d / 点区间 %d / link区间 %d / zone包围盒 %d / 点位置 %d / 上向量 %d / 切向量 %d / 边界点 %d / 进度 %d / link内容 %d（最大点偏差 %.2f cm @ 点 %d）"),
+			AttrMismatch, PointRangeMismatch, LinkRangeMismatch, ZoneBoundsMismatch,
+			Deviations, UpDeviations, TangentDeviations, BoundaryDeviations, ProgressionDeviations, LinkMismatch,
+			MaxDeviation, MaxDeviationIndex);
 
 		if (Deviations > 0)
 		{
@@ -255,7 +304,8 @@ namespace
 			}
 		}
 
-		Mismatches += AttrMismatch + PointRangeMismatch + ZoneBoundsMismatch + Deviations;
+		Mismatches += AttrMismatch + PointRangeMismatch + LinkRangeMismatch + ZoneBoundsMismatch
+			+ Deviations + UpDeviations + TangentDeviations + BoundaryDeviations + ProgressionDeviations + LinkMismatch;
 		return Mismatches;
 	}
 

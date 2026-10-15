@@ -538,24 +538,29 @@ void FZoneGraphBuilder::Build(AZoneGraphData& ZoneGraphData)
 		}
 	}
 
-	// Connect Lanes
-	ConnectLanes(InternalLinks, ZoneStorage);
-
-	// Update bounds for the whole data
-	ZoneStorage.Bounds = FBox(ForceInit);
-	for (FZoneData& Zone : ZoneStorage.Zones)
-	{
-		ZoneStorage.Bounds += Zone.Bounds;
-	}
-
-	// Build BV-tree for faster zone lookup.
-	ZoneStorage.ZoneBVTree.Build(MakeStridedView(ZoneStorage.Zones, &FZoneData::Bounds));
+	FinalizeStorage(InternalLinks, ZoneStorage);
 
 	// Update combined hash
 	const uint32 NewHash = CalculateCombinedShapeHash(ZoneGraphData);
 	ZoneGraphData.SetCombinedShapeHash(NewHash);
 
 	ZoneGraphData.UpdateDrawing();
+}
+
+void FZoneGraphBuilder::FinalizeStorage(TArray<FZoneShapeLaneInternalLink>& InternalLinks, FZoneGraphStorage& ZoneStorage)
+{
+	// Connect Lanes
+	ConnectLanes(InternalLinks, ZoneStorage);
+
+	// Update bounds for the whole data
+	ZoneStorage.Bounds = FBox(ForceInit);
+	for (const FZoneData& Zone : ZoneStorage.Zones)
+	{
+		ZoneStorage.Bounds += Zone.Bounds;
+	}
+
+	// Build BV-tree for faster zone lookup.
+	ZoneStorage.ZoneBVTree.Build(MakeStridedView(ZoneStorage.Zones, &FZoneData::Bounds));
 }
 
 void FZoneGraphBuilder::ConnectLanes(TArray<FZoneShapeLaneInternalLink>& InternalLinks, FZoneGraphStorage& ZoneStorage)

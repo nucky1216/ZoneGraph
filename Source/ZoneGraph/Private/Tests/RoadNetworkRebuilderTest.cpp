@@ -53,7 +53,7 @@ namespace ZoneGraphRoadNetworkRebuilderTest
 
 			FZoneLaneSlotTypesArray Slots;
 			FSlotInfor Slot;
-			// FSlotInfor 的这几个成员没有默认初始化器（ZoneGraphTypes.h:46-67），逐个显式赋值，避免读到栈上垃圾
+			// 逐个显式赋值。FSlotInfor 原本没有默认初始化器（已补上），这里仍写全，避免测试依赖默认值
 			Slot.Type = SlotType;
 			Slot.TangentScale = 1.0f;
 			Slot.TurnThresholdAngle = 25.0f;
@@ -167,6 +167,37 @@ bool FRoadNetworkRebuilderSkipEmptySlotTypesTest::RunTest(const FString& Paramet
 	TestEqual(TEXT("有效形状仍照常产生车道"), Storage.Lanes.Num(), 4);
 
 	ZoneGraphRoadNetworkRebuilderTest::CheckStorageConsistency(*this, Storage);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkRebuilderDegenerateSplineTest,
+	"ZoneGraph.RoadNetworkRebuilder.DegenerateSplineSnapshotIsSkipped",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkRebuilderDegenerateSplineTest::RunTest(const FString& Parameters)
+{
+	// 点数为 0 或 1 的 spline 快照会让 TessellateSplineShape 内部越界：
+	// FlattenSplineSegments 第一件事就是取 Points[0]（ZoneShapeUtilities.cpp:634），
+	// CalculateEdgeNormals 还要求 Points.Num() > 1（:716）。
+	// 重建是运行时入口、输入将来来自存档或编辑模型，必须自己拦住退化输入。
+	FZoneShapeSnapshot Degenerate;
+	Degenerate.ShapeType = FZoneShapeType::Spline;
+	Degenerate.LaneProfiles.AddDefaulted();
+
+	TArray<FZoneShapeSnapshot> Snapshots;
+	Snapshots.Add(Degenerate);
+
+	FZoneGraphStorage EmptyPointStorage;
+	FRoadNetworkRebuilder::Rebuild(Snapshots, EmptyPointStorage);
+	TestEqual(TEXT("零点 spline 不产生 zone"), EmptyPointStorage.Zones.Num(), 0);
+
+	Snapshots[0].Points.Add(FZoneShapePoint(FVector::ZeroVector));
+	Snapshots[0].AdjustedPoints.Add(FZoneShapePoint(FVector::ZeroVector));
+
+	FZoneGraphStorage SinglePointStorage;
+	FRoadNetworkRebuilder::Rebuild(Snapshots, SinglePointStorage);
+	TestEqual(TEXT("单点 spline 不产生 zone"), SinglePointStorage.Zones.Num(), 0);
+
 	return true;
 }
 
