@@ -317,6 +317,33 @@ void FZoneGraphBuilder::BuildSingleShape(const UZoneShapeComponent& ShapeComp, c
 	ConnectLanes(InternalLinks, OutZoneStorage);
 }
 
+/** 从形状组件提取作者层数据快照。
+ *  取值口径与 AppendShapeToZoneStorage 保持一致；profile 在此一次性解析，
+ *  运行时重建因此可以完全脱离 UZoneGraphSettings。 */
+static FZoneShapeSnapshot MakeShapeSnapshot(const UZoneShapeComponent& ShapeComp)
+{
+	FZoneShapeSnapshot Snapshot;
+	Snapshot.ShapeType = ShapeComp.GetShapeType();
+	Snapshot.PolygonRoutingType = ShapeComp.GetPolygonRoutingType();
+	Snapshot.Points.Append(ShapeComp.GetPoints());
+	Snapshot.SlotTypes.Append(ShapeComp.SlotTypes);
+	Snapshot.bReverseLaneProfile = ShapeComp.IsLaneProfileReversed();
+	Snapshot.Tags = ShapeComp.GetTags();
+	Snapshot.Transform = ShapeComp.GetComponentTransform();
+
+	if (Snapshot.ShapeType == FZoneShapeType::Spline)
+	{
+		Snapshot.LaneProfiles.AddDefaulted();
+		ShapeComp.GetSplineLaneProfile(Snapshot.LaneProfiles[0]);
+	}
+	else if (Snapshot.ShapeType == FZoneShapeType::Polygon)
+	{
+		ShapeComp.GetPolygonLaneProfiles(Snapshot.LaneProfiles);
+	}
+
+	return Snapshot;
+}
+
 void FZoneGraphBuilder::AppendShapeToZoneStorage(const UZoneShapeComponent& ShapeComp, const FMatrix& LocalToWorld,
 												 FZoneGraphStorage& OutZoneStorage, TArray<FZoneShapeLaneInternalLink>& OutInternalLinks,
 												 FZoneGraphBuildData* InBuildData)
@@ -480,6 +507,10 @@ void FZoneGraphBuilder::Build(AZoneGraphData& ZoneGraphData)
 	FZoneGraphStorage& ZoneStorage = ZoneGraphData.GetStorageMutable();
 	ZoneStorage.Reset();
 
+	// 作者层快照与 storage 同步重建：两者的形状顺序必须一一对应，运行时重建才能复现同一结果
+	TArray<FZoneShapeSnapshot>& ShapeSnapshots = ZoneGraphData.GetShapeSnapshotsMutable();
+	ShapeSnapshots.Reset();
+
 	TArray<FZoneShapeLaneInternalLink> InternalLinks;
 
 	// Tessellate Zones
@@ -487,7 +518,8 @@ void FZoneGraphBuilder::Build(AZoneGraphData& ZoneGraphData)
 	{
 		if (Registered.Component && Registered.Component->GetComponentLevel() == CurrentLevel)
 		{
-			// This feels backwards, maybe this could be part of the builder (i.e. static method) and the component would call it when needed. 
+			ShapeSnapshots.Add(MakeShapeSnapshot(*Registered.Component));
+			// This feels backwards, maybe this could be part of the builder (i.e. static method) and the component would call it when needed.
 			AppendShapeToZoneStorage(*Registered.Component, Registered.Component->GetComponentTransform().ToMatrixWithScale(), ZoneStorage, InternalLinks, &BuildData);
 		}
 	}

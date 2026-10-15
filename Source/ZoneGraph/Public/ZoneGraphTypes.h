@@ -1071,3 +1071,41 @@ struct ZONEGRAPH_API FZoneGraphBuildSettings
 	UPROPERTY(Category = PointSnapping, EditAnywhere)
 	float ConnectionSnapAngle = 10.0f;
 };
+
+/** 单个 ZoneShape 的作者层数据快照。
+ *  编辑器烘焙时一并写入 AZoneGraphData，作为运行时重建路网的唯一输入。
+ *  FZoneGraphStorage 里不含 SlotTypes、也反推不出中心线，所以编辑模型只能靠这份快照。
+ *  注意：这里存的是解析后的 lane profile 副本，不跟随 UZoneGraphSettings 的后续修改。 */
+USTRUCT()
+struct ZONEGRAPH_API FZoneShapeSnapshot
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FZoneShapeType ShapeType = FZoneShapeType::Polygon;
+
+	UPROPERTY()
+	EZoneShapePolygonRoutingType PolygonRoutingType = EZoneShapePolygonRoutingType::Arcs;
+
+	/** 作者画的点（未做形状间端点吸附调整） */
+	UPROPERTY()
+	TArray<FZoneShapePoint> Points;
+
+	/** 各入口的车道槽约束。FSlotInfor 必须整份保留：ConnectionFilter 会读 TangentScale 与 TurnThresholdAngle */
+	UPROPERTY()
+	TArray<FZoneLaneSlotTypesArray> SlotTypes;
+
+	/** 已解析的 profile：Spline 存 1 份，Polygon 每点一份且顺序与 Points 对齐。均为未应用反向的原始值 */
+	UPROPERTY()
+	TArray<FZoneLaneProfile> LaneProfiles;
+
+	/** shape 级反向标记（对应 UZoneShapeComponent::bReverseLaneProfile） */
+	UPROPERTY()
+	bool bReverseLaneProfile = false;
+
+	UPROPERTY()
+	FZoneGraphTagMask Tags = FZoneGraphTagMask(1);
+
+	UPROPERTY()
+	FTransform Transform = FTransform::Identity;
+};

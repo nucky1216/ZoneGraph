@@ -44,6 +44,10 @@ public:
 
 	FBox GetBounds() const;
 
+	/** @return 作者层形状快照，烘焙时写入、随关卡存盘。运行时重建路网只依赖它。 */
+	const TArray<FZoneShapeSnapshot>& GetShapeSnapshots() const { return ShapeSnapshots; }
+	TArray<FZoneShapeSnapshot>& GetShapeSnapshotsMutable() { return ShapeSnapshots; }
+
 	/** @return Combined hash of all ZoneShapes that were used to build the data. */
 	uint32 GetCombinedShapeHash() const { return CombinedShapeHash; }
 
@@ -65,6 +69,10 @@ protected:
 
 	UPROPERTY()
 	FZoneGraphStorage ZoneStorage;
+
+	/** 作者层数据快照，随关卡存盘。运行时重建路网只依赖它，不从 ZoneStorage 反推。 */
+	UPROPERTY()
+	TArray<FZoneShapeSnapshot> ShapeSnapshots;
 
 	/** Critical section to prevent rendering of the zone graph storage data while it's getting rebuilt */
 	mutable FCriticalSection ZoneStorageLock;
