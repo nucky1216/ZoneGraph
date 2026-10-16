@@ -201,4 +201,49 @@ bool FRoadNetworkRebuilderDegenerateSplineTest::RunTest(const FString& Parameter
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkRebuilderConstraintDrivesResultTest,
+	"ZoneGraph.RoadNetworkRebuilder.ChangingSlotConstraintChangesResult",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkRebuilderConstraintDrivesResultTest::RunTest(const FString& Parameters)
+{
+	// 编辑链路依赖的因果关系：改 SlotTypes 里的约束 → 重建 → 结果（TurnType 与连接拓扑）随之改变。
+	// UI 上「改转向后重建」之所以成立，靠的就是这一条。
+
+	auto BuildWithConstraint = [](const FZoneLaneSlotType SlotType, FZoneGraphStorage& OutStorage)
+	{
+		TArray<FZoneShapeSnapshot> Snapshots;
+		Snapshots.Add(ZoneGraphRoadNetworkRebuilderTest::MakeRingIntersection(4, 1000.0f, SlotType));
+		FRoadNetworkRebuilder::Rebuild(Snapshots, OutStorage);
+	};
+
+	FZoneGraphStorage StraightStorage;
+	BuildWithConstraint(FZoneLaneSlotType::Straight, StraightStorage);
+
+	FZoneGraphStorage LeftStorage;
+	BuildWithConstraint(FZoneLaneSlotType::LeftTurn, LeftStorage);
+
+	TestTrue(TEXT("两种约束都产生车道"), StraightStorage.Lanes.Num() > 0 && LeftStorage.Lanes.Num() > 0);
+
+	auto CollectTurnTypes = [](const FZoneGraphStorage& Storage)
+	{
+		TSet<FZoneLaneSlotType> Types;
+		for (const FZoneLaneData& Lane : Storage.Lanes)
+		{
+			Types.Add(Lane.TurnType);
+		}
+		return Types;
+	};
+
+	const TSet<FZoneLaneSlotType> StraightTypes = CollectTurnTypes(StraightStorage);
+	const TSet<FZoneLaneSlotType> LeftTypes = CollectTurnTypes(LeftStorage);
+
+	TestTrue(TEXT("Straight 约束产出 Straight 转向"), StraightTypes.Contains(FZoneLaneSlotType::Straight));
+	TestTrue(TEXT("LeftTurn 约束产出 LeftTurn 转向"), LeftTypes.Contains(FZoneLaneSlotType::LeftTurn));
+	TestTrue(TEXT("换约束确实换出了不同结果"),
+		LeftTypes.Difference(StraightTypes).Num() > 0 || StraightTypes.Difference(LeftTypes).Num() > 0);
+
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

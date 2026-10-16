@@ -1114,6 +1114,12 @@ struct ZONEGRAPH_API FZoneShapeSnapshot
 	UPROPERTY()
 	bool bReverseLaneProfile = false;
 
+	/** 该形状在烘焙结果里对应的 zone 下标。
+	 *  通常与快照下标相等，但空 SlotTypes 的形状会被整块跳过（不产生 zone），此后两者就不再对应。
+	 *  运行时编辑要靠它把 (ZoneIndex, EntryId, SlotIndex) 反查回本快照；被跳过的形状为 INDEX_NONE。 */
+	UPROPERTY()
+	int32 ZoneIndex = INDEX_NONE;
+
 	UPROPERTY()
 	FZoneGraphTagMask Tags = FZoneGraphTagMask(1);
 

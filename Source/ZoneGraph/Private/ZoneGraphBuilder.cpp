@@ -532,9 +532,13 @@ void FZoneGraphBuilder::Build(AZoneGraphData& ZoneGraphData)
 	{
 		if (Registered.Component && Registered.Component->GetComponentLevel() == CurrentLevel)
 		{
+			const int32 ZoneIndexBefore = ZoneStorage.Zones.Num();
 			ShapeSnapshots.Add(MakeShapeSnapshot(*Registered.Component));
 			// This feels backwards, maybe this could be part of the builder (i.e. static method) and the component would call it when needed.
 			AppendShapeToZoneStorage(*Registered.Component, Registered.Component->GetComponentTransform().ToMatrixWithScale(), ZoneStorage, InternalLinks, &BuildData);
+			// 记录该形状产出的是哪个 zone：正常情况 Zones 会多一个，取增量前的下标；
+			// 被跳过的形状（空 SlotTypes）Zones 不增，标记 INDEX_NONE。
+			ShapeSnapshots.Last().ZoneIndex = (ZoneStorage.Zones.Num() > ZoneIndexBefore) ? ZoneIndexBefore : INDEX_NONE;
 		}
 	}
 
