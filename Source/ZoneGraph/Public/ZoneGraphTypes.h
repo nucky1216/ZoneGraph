@@ -1125,4 +1125,14 @@ struct ZONEGRAPH_API FZoneShapeSnapshot
 
 	UPROPERTY()
 	FTransform Transform = FTransform::Identity;
+
+	/** 该入口点**实际生效**的 lane profile：已按点的反向标记处理过。
+	 *  烘焙时 BuildLanesBetweenPoints 就是用它建 SourceSlots 的，因此它里面
+	 *  Forward 方向的车道数 == 该入口的物理进车道数。
+	 *  LaneProfiles 存的是解析后的原始值（未反向），这里补上反向步骤。
+	 *
+	 *  定义放在 .cpp 而不是此处内联：FZoneShapeSnapshot 带 ZONEGRAPH_API，
+	 *  对其它模块是 __declspec(dllimport)，而 MSVC 不会内联 dllimport 函数 ——
+	 *  写在头文件里会链接出「无法解析的外部符号」。 */
+	FZoneLaneProfile GetEffectiveLaneProfile(const int32 EntryId) const;
 };

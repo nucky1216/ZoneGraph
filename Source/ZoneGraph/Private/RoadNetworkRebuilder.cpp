@@ -63,27 +63,21 @@ namespace
 				return;
 			}
 
-			TArray<FZoneLaneProfile> PolyLaneProfiles = Snapshot.LaneProfiles;
-			if (PolyLaneProfiles.Num() != ShapePoints.Num())
+			if (Snapshot.LaneProfiles.Num() != ShapePoints.Num())
 			{
 				UE_LOG(LogTemp, Warning, TEXT("重建跳过：快照点数(%d)与 lane profile 数(%d)不一致"),
-					ShapePoints.Num(), PolyLaneProfiles.Num());
+					ShapePoints.Num(), Snapshot.LaneProfiles.Num());
 				return;
 			}
 
-			// 逐点应用反向标记，口径与 ZoneGraphBuilder.cpp:427-439 完全一致
+			// 逐点取「实际生效的 profile」（已按反向标记处理）。口径与烘焙一致
+			//（ZoneGraphBuilder.cpp:427-439 做的就是这件事），现在统一收敛到
+			// FZoneShapeSnapshot::GetEffectiveLaneProfile()，避免两处逻辑漂移。
+			TArray<FZoneLaneProfile> PolyLaneProfiles;
+			PolyLaneProfiles.Reserve(ShapePoints.Num());
 			for (int32 i = 0; i < ShapePoints.Num(); i++)
 			{
-				const FZoneShapePoint& Point = ShapePoints[i];
-				bool bReverse = Point.bReverseLaneProfile;
-				if (Point.LaneProfile == FZoneShapePoint::InheritLaneProfile && Snapshot.bReverseLaneProfile)
-				{
-					bReverse = !bReverse;
-				}
-				if (bReverse)
-				{
-					PolyLaneProfiles[i].ReverseLanes();
-				}
+				PolyLaneProfiles.Add(Snapshot.GetEffectiveLaneProfile(i));
 			}
 
 			UE::ZoneShape::Utilities::TessellatePolygonShape(ShapePoints, Snapshot.SlotTypes, Snapshot.PolygonRoutingType,

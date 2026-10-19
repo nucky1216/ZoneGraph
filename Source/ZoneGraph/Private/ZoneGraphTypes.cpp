@@ -139,6 +139,31 @@ void FZoneLaneProfile::ReverseLanes()
 	}
 }
 
+FZoneLaneProfile FZoneShapeSnapshot::GetEffectiveLaneProfile(const int32 EntryId) const
+{
+	if (!LaneProfiles.IsValidIndex(EntryId) || !Points.IsValidIndex(EntryId))
+	{
+		return FZoneLaneProfile();
+	}
+
+	FZoneLaneProfile Profile = LaneProfiles[EntryId];
+
+	// 反向标记的口径与烘焙一致（对照 ZoneGraphBuilder.cpp:427-439）：
+	// 点级标记优先，点未指定自定义 profile 时再叠加 shape 级标记。
+	const FZoneShapePoint& Point = Points[EntryId];
+	bool bReverse = Point.bReverseLaneProfile;
+	if (Point.LaneProfile == FZoneShapePoint::InheritLaneProfile && bReverseLaneProfile)
+	{
+		bReverse = !bReverse;
+	}
+	if (bReverse)
+	{
+		Profile.ReverseLanes();
+	}
+
+	return Profile;
+}
+
 float FZoneGraphBuildSettings::GetLaneTessellationTolerance(const FZoneGraphTagMask LaneTags) const
 {
 	float Tolerance = CommonTessellationTolerance;
