@@ -78,5 +78,5 @@ ZONEGRAPH_API bool FindLaneOverlaps(const FZoneGraphStorage& Storage, const FVec
 
 ZONEGRAPH_API bool FindNearestLanesBySeg(const FZoneGraphStorage& Storage,const TArray<FVector>& Seg,float Height,const FZoneGraphTagFilter& TagFilter,TArray<int32>& LaneIndice,TArray<TTuple<float,float>>& StartEnd);
 
-ZONEGRAPH_API bool GetZonesByBoundPoints(const FZoneGraphStorage& Storage, const TArray<FVector>& BoundPoints, float Height, const FZoneGraphTagFilter& TagFilter, TArray<int32> ZoneIndices,bool bDrawDebug=false);
+ZONEGRAPH_API bool GetZonesByBoundPoints(const FZoneGraphStorage& Storage, const TArray<FVector>& BoundPoints, float Height, const FZoneGraphTagFilter& TagFilter, TArray<int32>& ZoneIndices,bool bDrawDebug=false);
 } // UE::ZoneGraph::Query

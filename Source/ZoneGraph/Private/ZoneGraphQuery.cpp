@@ -754,7 +754,7 @@ namespace UE::ZoneGraph::Query
 		return LaneIndice.Num() > 0;
 	}
 
-	bool GetZonesByBoundPoints(const FZoneGraphStorage& Storage, const TArray<FVector>& BoundPoints, float Height, const FZoneGraphTagFilter& TagFilter, TArray<int32> ZoneIndices, bool bDrawDebug)
+	bool GetZonesByBoundPoints(const FZoneGraphStorage& Storage, const TArray<FVector>& BoundPoints, float Height, const FZoneGraphTagFilter& TagFilter, TArray<int32>& ZoneIndices, bool bDrawDebug)
 	{
 		FBox Bounds(BoundPoints);
 		Bounds = Bounds.ExpandBy(FVector(1.f, 1.f, Height));
