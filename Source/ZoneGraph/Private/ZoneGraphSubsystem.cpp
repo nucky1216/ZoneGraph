@@ -186,6 +186,18 @@ void UZoneGraphSubsystem::RegisterZoneGraphDataInstances()
 }
 
 #if WITH_EDITOR
+bool UZoneGraphSubsystem::RebuildDirtyGraphBeforePIE()
+{
+	const UWorld* World = GetWorld();
+	if (World == nullptr || World->WorldType != EWorldType::Editor || !Builder.NeedsRebuild())
+	{
+		return false;
+	}
+	UE_LOG(LogTemp, Log, TEXT("ZoneGraph: rebuilding dirty editor data before PIE; the level is not saved automatically."));
+	RebuildGraph(true);
+	return true;
+}
+
 void UZoneGraphSubsystem::OnActorMoved(AActor* Actor)
 {
 	if (Actor != nullptr)

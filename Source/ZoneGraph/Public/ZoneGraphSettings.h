@@ -41,6 +41,7 @@ public:
 	float GetShapeMaxDrawDistance() const { return ShapeMaxDrawDistance; }
 
 	bool ShouldBuildZoneGraphWhileEditing() const { return bBuildZoneGraphWhileEditing; }
+	bool ShouldBuildZoneGraphBeforePIE() const { return bBuildZoneGraphBeforePIE; }
 	
 #if WITH_EDITOR
 	/** Calculates hash values from all build settings Can be used to determine if the settings have changed between builds.
@@ -70,4 +71,7 @@ protected:
 	/** When set to true ZoneGraph will build as it is being edited. */
 	UPROPERTY(EditAnywhere, config, Category = ZoneGraph)
 	bool bBuildZoneGraphWhileEditing = false;
+
+	UPROPERTY(EditAnywhere, config, Category = ZoneGraph)
+	bool bBuildZoneGraphBeforePIE = true;
 };

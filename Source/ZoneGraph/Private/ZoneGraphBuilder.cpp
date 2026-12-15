@@ -483,8 +483,8 @@ void FZoneGraphBuilder::AppendShapeToZoneStorage(const UZoneShapeComponent& Shap
 			UE::ZoneShape::Utilities::TessellatePolygonShape(AdjustedPoints, ShapeComp.SlotTypes, ShapeComp.GetPolygonRoutingType(), PolyLaneProfiles, ShapeComp.GetTags(), LocalToWorld, OutZoneStorage, OutInternalLinks);
 		}
 		else {
-			;
-			UE_LOG(LogTemp, Log, TEXT("Get Empty SlotTypes from Shape:%s"), *ShapeComp.GetOwner()->GetName());
+			ZoneIndex = INDEX_NONE;
+			UE_LOG(LogTemp, Log, TEXT("Get Empty SlotTypes from Shape:%s"), *GetNameSafe(ShapeComp.GetOwner()));
 			
 		}
 

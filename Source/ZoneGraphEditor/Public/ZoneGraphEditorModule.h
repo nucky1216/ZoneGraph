@@ -24,6 +24,7 @@ private:
 	void RegisterMenus();
 
 	void OnBuildZoneGraph();
+	void OnBeginPIE(bool bIsSimulating);
 
 	TArray<FName> RegisteredComponentClassNames;
 	TSharedPtr<FUICommandList> PluginCommands;

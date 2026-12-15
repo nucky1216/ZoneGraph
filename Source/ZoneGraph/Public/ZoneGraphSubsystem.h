@@ -48,6 +48,7 @@ public:
 
 #if WITH_EDITOR
 	FZoneGraphBuilder& GetBuilder() { return Builder; }
+	bool RebuildDirtyGraphBeforePIE();
 #endif
 
 	// Queries

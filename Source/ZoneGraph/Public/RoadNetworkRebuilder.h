@@ -17,4 +17,5 @@ public:
 	 *                    **DataHandle 不会被修改** —— 传入已注册的 storage 时其身份得以保留。
 	 *                    调用方需独占该 storage：Rebuild 自身不加 GetStorageLock()。 */
 	static void Rebuild(TConstArrayView<FZoneShapeSnapshot> Snapshots, FZoneGraphStorage& OutStorage);
+	static bool TryRebuild(TConstArrayView<FZoneShapeSnapshot> Snapshots, FZoneGraphStorage& OutStorage, FString& OutError);
 };

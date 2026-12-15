@@ -392,86 +392,7 @@ void UZoneShapeComponent::UpdateConnectedShapes()
 
 void UZoneShapeComponent::UpdatePointRotationAndTangent(int32 PointIndex)
 {
-	const int NumPoints = Points.Num();
-	if (PointIndex < 0 || PointIndex >= NumPoints )
-	{
-		return;
-	}
-
-	if (NumPoints < 2)
-	{
-		FZoneShapePoint& Point = Points[PointIndex];
-		Point.Rotation = FRotator::ZeroRotator;
-		Point.TangentLength = 0.0f;
-		return;
-	}
-
-	int32 PrevPointIndex = 0, NextPointIndex = 0;
-	if (IsShapeClosed())
-	{
-		PrevPointIndex = (PointIndex + NumPoints - 1) % NumPoints;
-		NextPointIndex = (PointIndex + 1) % NumPoints;
-	}
-	else
-	{
-		PrevPointIndex = PointIndex - 1;
-		NextPointIndex = PointIndex + 1;
-	}
-
-	FZoneShapePoint& Point = Points[PointIndex];
-	const bool bAllowAutoBezier = Point.Type == FZoneShapePointType::Sharp; // Allow auto bezier handles to affect sharp point's rotation.
-
-	FVector PrevPosition = Point.Position;
-	if (PrevPointIndex >= 0)
-	{
-		const FZoneShapePoint& PrevPoint = Points[PrevPointIndex];
-		if (PrevPoint.Type == FZoneShapePointType::Bezier || (bAllowAutoBezier && PrevPoint.Type == FZoneShapePointType::AutoBezier))
-		{
-			PrevPosition = PrevPoint.GetOutControlPoint();
-		}
-		else if (PrevPoint.Type == FZoneShapePointType::LaneProfile)
-		{
-			PrevPosition = PrevPoint.GetLaneProfileRight();
-		}
-		else
-		{
-			PrevPosition = PrevPoint.Position;
-		}
-	}
-
-	FVector NextPosition = Point.Position;
-	if (NextPointIndex < NumPoints)
-	{
-		const FZoneShapePoint& NextPoint = Points[NextPointIndex];
-		if (NextPoint.Type == FZoneShapePointType::Bezier || (bAllowAutoBezier && NextPoint.Type == FZoneShapePointType::AutoBezier))
-		{
-			NextPosition = NextPoint.GetInControlPoint();
-		}
-		else if (NextPoint.Type == FZoneShapePointType::LaneProfile)
-		{
-			NextPosition = NextPoint.GetLaneProfileLeft();
-		}
-		else
-		{
-			NextPosition = NextPoint.Position;
-		}
-	}
-
-	const FVector Tangent = (NextPosition - PrevPosition) * 0.5f / 3.0f; // Divide by three for Bezier basis.
-
-	// Update rotation (Roll is controlled manually).
-	const FRotator NewRotation = Tangent.Rotation();
-	Point.Rotation.Pitch = NewRotation.Pitch;
-	Point.Rotation.Yaw = NewRotation.Yaw;
-
-	if (Point.Type == FZoneShapePointType::AutoBezier || Point.Type == FZoneShapePointType::Bezier)
-	{
-		Point.TangentLength = Tangent.Size();
-	}
-	else
-	{
-		Point.TangentLength = 0.0f;
-	}
+	FZoneShapePoint::UpdateRotationAndTangent(Points, PointIndex, IsShapeClosed());
 }
 
 bool UZoneShapeComponent::IsShapeClosed() const
@@ -579,6 +500,7 @@ void UZoneShapeComponent::InitialSlotTypes()
 {
 	if (ShapeType == FZoneShapeType::Polygon)
 	{
+		Modify();
 		SlotTypes.Empty();
 
 		const UZoneGraphSettings* ZoneGraphSettings = GetDefault<UZoneGraphSettings>();
@@ -613,7 +535,7 @@ void UZoneShapeComponent::InitialSlotTypes()
 				{
 					FSlotInfor SlotInfo;
 					SlotInfo.TangentScale = 1.0;
-					SlotInfo.Type = FZoneLaneSlotType::Straight;
+					SlotInfo.SetPresetType(FZoneLaneSlotType::Straight);
 
 					SlotTypeArray.LaneSlots.Add(SlotInfo);
 				}
@@ -636,19 +558,19 @@ void UZoneShapeComponent::InitialSlotTypes()
 					case 0:
 						continue;
 					case 1:
-						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::StrLeftRight;
+						SlotTypes[i].LaneSlots[0].SetPresetType(FZoneLaneSlotType::StrLeftRightRound);
 						break;
 					case 2:
-						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::StraightRight;
-						SlotTypes[i].LaneSlots[1].Type = FZoneLaneSlotType::StraightLeft;
+						SlotTypes[i].LaneSlots[0].SetPresetType(FZoneLaneSlotType::StraightRight);
+						SlotTypes[i].LaneSlots[1].SetPresetType(FZoneLaneSlotType::StraightLeft);
 						break;
 					case 3:
-						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::StraightRight;
-						SlotTypes[i].LaneSlots[2].Type = FZoneLaneSlotType::LeftTurn;
+						SlotTypes[i].LaneSlots[0].SetPresetType(FZoneLaneSlotType::StraightRight);
+						SlotTypes[i].LaneSlots[2].SetPresetType(FZoneLaneSlotType::LeftTurn);
 						break;
 					default:
-						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::RightTurn;
-						SlotTypes[i].LaneSlots[LaneNum-1].Type = FZoneLaneSlotType::LeftTurn;
+						SlotTypes[i].LaneSlots[0].SetPresetType(FZoneLaneSlotType::RightTurn);
+						SlotTypes[i].LaneSlots[LaneNum-1].SetPresetType(FZoneLaneSlotType::LeftTurn);
 				}
 			}
 		}
@@ -686,28 +608,28 @@ void UZoneShapeComponent::InitialSlotTypes()
 
 				case 1:
 					if(EntryType==0)
-						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::LeftRight;
+						SlotTypes[i].LaneSlots[0].SetPresetType(FZoneLaneSlotType::LeftRight);
 					else if(EntryType==1)
-						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::StraightRight;
+						SlotTypes[i].LaneSlots[0].SetPresetType(FZoneLaneSlotType::StraightRight);
 					else
-						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::StraightLeft;
+						SlotTypes[i].LaneSlots[0].SetPresetType(FZoneLaneSlotType::StraightLeft);
 					break;
 				default:
 					if (EntryType == 0)
 					{
-						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::RightTurn;
+						SlotTypes[i].LaneSlots[0].SetPresetType(FZoneLaneSlotType::RightTurn);
 						for(int32 j=1;j<LaneNum;j++)
 						{
-							SlotTypes[i].LaneSlots[j].Type = FZoneLaneSlotType::LeftTurn;
+							SlotTypes[i].LaneSlots[j].SetPresetType(FZoneLaneSlotType::LeftTurn);
 						}
 					}
 					else if (EntryType == 1)
 					{
-						SlotTypes[i].LaneSlots[0].Type = FZoneLaneSlotType::RightTurn;
+						SlotTypes[i].LaneSlots[0].SetPresetType(FZoneLaneSlotType::RightTurn);
 					}
 					else
 					{
-						SlotTypes[i].LaneSlots[LaneNum-1].Type = FZoneLaneSlotType::LeftTurn;
+						SlotTypes[i].LaneSlots[LaneNum-1].SetPresetType(FZoneLaneSlotType::LeftTurn);
 					}
 				}
 			}
@@ -718,6 +640,11 @@ void UZoneShapeComponent::InitialSlotTypes()
 				DrawDebugPoint(GetWorld(), this->GetOwner()->GetActorTransform().TransformPosition(Points[i].Position) + FVector(0, 0, 200), 10.0f, Colors[i % Colors.Num()], true, 1.0f);
 				DrawDebugString(GetWorld(), this->GetOwner()->GetActorTransform().TransformPosition(Points[i].Position) + FVector(0, 0, 200), TEXT("11"), nullptr, Colors[i % Colors.Num()], 1.f);
 			}
+		}
+		ShapeDataChangedEvent.Broadcast();
+		if (UZoneGraphSubsystem* ZoneGraph = UWorld::GetSubsystem<UZoneGraphSubsystem>(GetWorld()))
+		{
+			ZoneGraph->GetBuilder().OnZoneShapeComponentChanged(*this);
 		}
 	}
 }

@@ -56,7 +56,6 @@ namespace
 		else if (Snapshot.ShapeType == FZoneShapeType::Polygon)
 		{
 			// 无 SlotTypes 的多边形在烘焙时整块跳过（ZoneGraphBuilder.cpp:440-448），这里保持一致。
-			// 注意：烘焙路径在跳过之后仍会走 InBuildData 分支并用过期的 ZoneIndex 索引 Zones，那是一处越界缺陷，此处不复现。
 			if (Snapshot.SlotTypes.Num() == 0)
 			{
 				UE_LOG(LogTemp, Warning, TEXT("重建跳过：多边形快照没有 SlotTypes"));
@@ -110,6 +109,207 @@ void FRoadNetworkRebuilder::Rebuild(TConstArrayView<FZoneShapeSnapshot> Snapshot
 
 	// 与烘焙路径共用同一段收尾逻辑（连接 → 包围盒 → BV-tree），保证两条路径产出的 storage 同构
 	FZoneGraphBuilder::FinalizeStorage(InternalLinks, OutStorage);
+}
+
+namespace
+{
+	bool ValidateSnapshotsForPublication(TConstArrayView<FZoneShapeSnapshot> Snapshots, FString& OutError)
+	{
+		if (Snapshots.Num() == 0)
+		{
+			OutError = TEXT("No shape snapshots are available; rebuild the ZoneGraph in the editor first.");
+			return false;
+		}
+
+		for (int32 SnapshotIndex = 0; SnapshotIndex < Snapshots.Num(); ++SnapshotIndex)
+		{
+			const FZoneShapeSnapshot& Snapshot = Snapshots[SnapshotIndex];
+			const int32 NumPoints = Snapshot.Points.Num();
+			auto Fail = [&OutError, SnapshotIndex](const TCHAR* Reason)
+			{
+				OutError = FString::Printf(TEXT("Snapshot %d: %s"), SnapshotIndex, Reason);
+				return false;
+			};
+
+			if (Snapshot.ZoneIndex != SnapshotIndex)
+			{
+				return Fail(TEXT("zone mapping is missing or does not match snapshot order"));
+			}
+			if (Snapshot.AdjustedPoints.Num() != NumPoints)
+			{
+				return Fail(TEXT("adjusted points are missing or do not match the authored points"));
+			}
+			if (Snapshot.Transform.ContainsNaN())
+			{
+				return Fail(TEXT("transform contains a non-finite value"));
+			}
+
+			for (int32 PointIndex = 0; PointIndex < NumPoints; ++PointIndex)
+			{
+				const FZoneShapePoint& Point = Snapshot.Points[PointIndex];
+				const FZoneShapePoint& AdjustedPoint = Snapshot.AdjustedPoints[PointIndex];
+				if (Point.Type != AdjustedPoint.Type || Point.LaneProfile != AdjustedPoint.LaneProfile
+					|| Point.bReverseLaneProfile != AdjustedPoint.bReverseLaneProfile)
+				{
+					return Fail(TEXT("adjusted point metadata does not match the authored point"));
+				}
+				if (Point.Position.ContainsNaN() || AdjustedPoint.Position.ContainsNaN()
+					|| Point.Rotation.ContainsNaN() || AdjustedPoint.Rotation.ContainsNaN()
+					|| !FMath::IsFinite(Point.TangentLength) || !FMath::IsFinite(AdjustedPoint.TangentLength))
+				{
+					return Fail(TEXT("shape points contain a non-finite value"));
+				}
+			}
+
+			for (const FZoneLaneProfile& Profile : Snapshot.LaneProfiles)
+			{
+				for (const FZoneLaneDesc& Lane : Profile.Lanes)
+				{
+					if (!FMath::IsFinite(Lane.Width) || Lane.Width <= 0.0f)
+					{
+						return Fail(TEXT("lane profile contains a non-positive or non-finite width"));
+					}
+				}
+			}
+
+			if (Snapshot.ShapeType == FZoneShapeType::Spline)
+			{
+				if (NumPoints < 2 || Snapshot.LaneProfiles.Num() != 1)
+				{
+					return Fail(TEXT("a spline needs at least two points and exactly one lane profile"));
+				}
+			}
+			else if (Snapshot.ShapeType == FZoneShapeType::Polygon)
+			{
+				if (NumPoints < 3 || NumPoints > MAX_uint16 || Snapshot.LaneProfiles.Num() != NumPoints
+					|| Snapshot.SlotTypes.IsEmpty())
+				{
+					return Fail(TEXT("polygon points, lane profiles, or slot arrays are incomplete"));
+				}
+
+				for (int32 PointIndex = 0; PointIndex < NumPoints; ++PointIndex)
+				{
+					if (Snapshot.Points[PointIndex].Type != FZoneShapePointType::LaneProfile)
+					{
+						continue;
+					}
+
+					const FZoneLaneProfile Profile = Snapshot.GetEffectiveLaneProfile(PointIndex);
+					int32 ForwardLaneCount = 0;
+					for (const FZoneLaneDesc& Lane : Profile.Lanes)
+					{
+						ForwardLaneCount += Lane.Direction == EZoneLaneDirection::Forward ? 1 : 0;
+					}
+					const TArray<FSlotInfor>* LaneSlots = Snapshot.SlotTypes.IsValidIndex(PointIndex)
+						? &Snapshot.SlotTypes[PointIndex].LaneSlots : nullptr;
+					for (int32 SlotIndex = 0; LaneSlots != nullptr && SlotIndex < FMath::Min(ForwardLaneCount, LaneSlots->Num()); ++SlotIndex)
+					{
+						const FSlotInfor& Slot = (*LaneSlots)[SlotIndex];
+						if (Slot.bIsConfigured && !Slot.bUseCustomDestination && !FSlotInfor::IsValidTurnMask(Slot.AllowedTurns))
+						{
+							return Fail(TEXT("entry slot contains an invalid turn mask"));
+						}
+					}
+					const float HalfWidth = Profile.GetLanesTotalWidth() * 0.5f;
+					if (!FMath::IsNearlyEqual(Snapshot.Points[PointIndex].TangentLength, HalfWidth, 0.1f)
+						|| !FMath::IsNearlyEqual(Snapshot.AdjustedPoints[PointIndex].TangentLength, HalfWidth, 0.1f))
+					{
+						return Fail(TEXT("entry geometry width does not match its lane profile"));
+					}
+				}
+			}
+			else
+			{
+				return Fail(TEXT("unknown shape type"));
+			}
+		}
+
+		return true;
+	}
+
+	bool ValidateStorageForPublication(const FZoneGraphStorage& Storage, const int32 ExpectedZones, FString& OutError)
+	{
+		if (Storage.Zones.Num() != ExpectedZones || !Storage.Bounds.IsValid
+			|| Storage.Bounds.Min.ContainsNaN() || Storage.Bounds.Max.ContainsNaN())
+		{
+			OutError = TEXT("Rebuilt zone count or overall bounds are invalid.");
+			return false;
+		}
+		if (Storage.Lanes.IsEmpty())
+		{
+			OutError = TEXT("Rebuilt graph contains no lanes; publication requires at least one lane.");
+			return false;
+		}
+		if (Storage.LanePoints.Num() != Storage.LaneUpVectors.Num()
+			|| Storage.LanePoints.Num() != Storage.LaneTangentVectors.Num()
+			|| Storage.LanePoints.Num() != Storage.LanePointProgressions.Num())
+		{
+			OutError = TEXT("Rebuilt lane point arrays have different lengths.");
+			return false;
+		}
+		for (int32 ZoneIndex = 0; ZoneIndex < Storage.Zones.Num(); ++ZoneIndex)
+		{
+			const FZoneData& Zone = Storage.Zones[ZoneIndex];
+			if (Zone.BoundaryPointsBegin < 0 || Zone.BoundaryPointsBegin > Zone.BoundaryPointsEnd
+				|| Zone.BoundaryPointsEnd > Storage.BoundaryPoints.Num()
+				|| Zone.LanesBegin < 0 || Zone.LanesBegin > Zone.LanesEnd || Zone.LanesEnd > Storage.Lanes.Num()
+				|| !Zone.Bounds.IsValid || Zone.Bounds.Min.ContainsNaN() || Zone.Bounds.Max.ContainsNaN())
+			{
+				OutError = FString::Printf(TEXT("Rebuilt zone %d has invalid ranges or bounds."), ZoneIndex);
+				return false;
+			}
+		}
+		for (int32 LaneIndex = 0; LaneIndex < Storage.Lanes.Num(); ++LaneIndex)
+		{
+			const FZoneLaneData& Lane = Storage.Lanes[LaneIndex];
+			if (!Storage.Zones.IsValidIndex(Lane.ZoneIndex) || Lane.PointsBegin < 0
+				|| Lane.PointsEnd - Lane.PointsBegin < 2 || Lane.PointsEnd > Storage.LanePoints.Num()
+				|| Lane.LinksBegin < 0 || Lane.LinksBegin > Lane.LinksEnd || Lane.LinksEnd > Storage.LaneLinks.Num())
+			{
+				OutError = FString::Printf(TEXT("Rebuilt lane %d has invalid ranges or zone index."), LaneIndex);
+				return false;
+			}
+		}
+		for (const FZoneLaneLinkData& Link : Storage.LaneLinks)
+		{
+			if (!Storage.Lanes.IsValidIndex(Link.DestLaneIndex))
+			{
+				OutError = TEXT("A rebuilt lane link has an invalid destination.");
+				return false;
+			}
+		}
+		for (int32 PointIndex = 0; PointIndex < Storage.LanePoints.Num(); ++PointIndex)
+		{
+			if (Storage.LanePoints[PointIndex].ContainsNaN() || Storage.LaneUpVectors[PointIndex].ContainsNaN()
+				|| Storage.LaneTangentVectors[PointIndex].ContainsNaN()
+				|| !FMath::IsFinite(Storage.LanePointProgressions[PointIndex]))
+			{
+				OutError = FString::Printf(TEXT("Rebuilt lane point %d contains a non-finite value."), PointIndex);
+				return false;
+			}
+		}
+		return true;
+	}
+}
+
+bool FRoadNetworkRebuilder::TryRebuild(TConstArrayView<FZoneShapeSnapshot> Snapshots, FZoneGraphStorage& OutStorage, FString& OutError)
+{
+	OutError.Reset();
+	if (!ValidateSnapshotsForPublication(Snapshots, OutError))
+	{
+		return false;
+	}
+
+	FZoneGraphStorage Rebuilt;
+	Rebuild(Snapshots, Rebuilt);
+	if (!ValidateStorageForPublication(Rebuilt, Snapshots.Num(), OutError))
+	{
+		return false;
+	}
+
+	Rebuilt.DataHandle = OutStorage.DataHandle;
+	OutStorage = MoveTemp(Rebuilt);
+	return true;
 }
 
 // ============================================================================

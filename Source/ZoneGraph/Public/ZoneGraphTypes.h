@@ -25,7 +25,9 @@ enum class FZoneLaneSlotType :uint8
 	StrLeftRight = 6,
 	TurnAround=7,
 	LeftTurnAround=8,
-	Custom=9
+	Custom=9,
+	StrLeftRightRound=10,
+	UseTurnMask=11 UMETA(Hidden)
 };
 inline FString SlotTypeToString(FZoneLaneSlotType Value)
 {
@@ -40,9 +42,24 @@ inline FString SlotTypeToString(FZoneLaneSlotType Value)
 	case FZoneLaneSlotType::StrLeftRight:    return TEXT("StrLeftRight");
 	case FZoneLaneSlotType::TurnAround:      return TEXT("TurnAround");
 	case FZoneLaneSlotType::LeftTurnAround:  return TEXT("LeftTurnAround");
+	case FZoneLaneSlotType::Custom:          return TEXT("Custom");
+	case FZoneLaneSlotType::StrLeftRightRound: return TEXT("StrLeftRightRound");
+	case FZoneLaneSlotType::UseTurnMask:     return TEXT("UseTurnMask");
 	default:                                 return TEXT("Unknown");
 	}
 }
+
+UENUM(BlueprintType, meta = (Bitflags, UseEnumValuesAsMaskValuesInEditor = "true"))
+enum class EZoneLaneTurnFlags : uint8
+{
+	None = 0 UMETA(Hidden),
+	Straight = 1 << 0,
+	LeftTurn = 1 << 1,
+	RightTurn = 1 << 2,
+	TurnAround = 1 << 3,
+};
+ENUM_CLASS_FLAGS(EZoneLaneTurnFlags)
+
 USTRUCT(BlueprintType)
 struct ZONEGRAPH_API FSlotInfor
 {
@@ -52,8 +69,14 @@ struct ZONEGRAPH_API FSlotInfor
 	// 越出 SlotTypes.LaneSlots 范围时会跳过赋值与 ConnectionFilter，直接把未初始化的 SlotInfo
 	// 交给 AddOrUpdateConnection，导致 FZoneLaneData::TurnType 写入栈上垃圾（实测表现为 96/160/112/176
 	// 这类非法枚举值，且同一份关卡数据每次重建结果不同）。补上默认值，至少让行为确定。
-	UPROPERTY(Category = Lane, EditAnywhere)
+	UPROPERTY()
 	FZoneLaneSlotType Type = FZoneLaneSlotType::Straight;
+
+	UPROPERTY(Category = Lane, EditAnywhere, BlueprintReadWrite, meta = (Bitmask, BitmaskEnum = "/Script/ZoneGraph.EZoneLaneTurnFlags", EditCondition = "!bUseCustomDestination"))
+	int32 AllowedTurns = static_cast<int32>(EZoneLaneTurnFlags::Straight);
+
+	UPROPERTY(Category = Lane, EditAnywhere, BlueprintReadWrite)
+	bool bUseCustomDestination = false;
 
 	UPROPERTY(Category = Lane, EditAnywhere)
 	float TangentScale=1.0;
@@ -61,13 +84,38 @@ struct ZONEGRAPH_API FSlotInfor
 	UPROPERTY(Category = Lane, EditAnywhere)
 	float TurnThresholdAngle=25.0;
 
-	UPROPERTY(Category = Lane, EditAnywhere)
+	UPROPERTY(Category = Lane, EditAnywhere, meta = (EditCondition = "bUseCustomDestination"))
 	int32 EntryID = 0;
 
-	UPROPERTY(Category=Lane,EditAnywhere)
+	UPROPERTY(Category=Lane, EditAnywhere, meta = (EditCondition = "bUseCustomDestination"))
 	int32 SlotIndex = 0;
 
+	UPROPERTY(Category = Lane, EditAnywhere, BlueprintReadWrite)
+	bool bIsConfigured = true;
 
+	static constexpr int32 AllTurnMask = static_cast<int32>(EZoneLaneTurnFlags::Straight)
+		| static_cast<int32>(EZoneLaneTurnFlags::LeftTurn)
+		| static_cast<int32>(EZoneLaneTurnFlags::RightTurn)
+		| static_cast<int32>(EZoneLaneTurnFlags::TurnAround);
+
+	static bool IsValidTurnMask(int32 TurnMask);
+	static FZoneLaneSlotType GetPresetTypeForMask(int32 TurnMask);
+	bool SetPresetType(FZoneLaneSlotType NewType);
+	bool SetAllowedTurns(int32 TurnMask);
+	FZoneLaneSlotType GetPresetType() const;
+
+	bool Serialize(FArchive& Ar);
+	void PostSerialize(const FArchive& Ar);
+};
+
+template<>
+struct TStructOpsTypeTraits<FSlotInfor> : public TStructOpsTypeTraitsBase2<FSlotInfor>
+{
+	enum
+	{
+		WithSerializer = true,
+		WithPostSerialize = true,
+	};
 };
 
 //SlotTypesArray
@@ -854,6 +902,8 @@ struct ZONEGRAPH_API FZoneShapePoint
 	FZoneShapePoint() : Type(FZoneShapePointType::Sharp), LaneProfile(InheritLaneProfile) {}
 	FZoneShapePoint(const FVector& InPosition) : Position(InPosition), Type(FZoneShapePointType::Sharp), LaneProfile(InheritLaneProfile) {}
 
+	static void UpdateRotationAndTangent(TArray<FZoneShapePoint>& ShapePoints, int32 PointIndex, bool bClosed);
+
 	/** Returns incoming Bezier control point. Adjust rotation. */
 	FVector GetInControlPoint() const;
 
@@ -1135,4 +1185,7 @@ struct ZONEGRAPH_API FZoneShapeSnapshot
 	 *  对其它模块是 __declspec(dllimport)，而 MSVC 不会内联 dllimport 函数 ——
 	 *  写在头文件里会链接出「无法解析的外部符号」。 */
 	FZoneLaneProfile GetEffectiveLaneProfile(const int32 EntryId) const;
+	bool SetLaneProfileForEntry(int32 EntryId, const FZoneLaneProfile& Profile);
+	bool SetSlotTypeForEntry(int32 EntryId, int32 SlotIndex, FZoneLaneSlotType Type);
+	bool SetSlotTurnMaskForEntry(int32 EntryId, int32 SlotIndex, int32 TurnMask);
 };

@@ -1008,7 +1008,7 @@ struct FLaneConnectionSlot
 	FVector Up = FVector::ZeroVector;
 	FZoneLaneDesc LaneDesc;
 	int32 PointIndex = 0;	// Index in dest point array
-	int32 Index = 0;		// Index within an entry
+	int32 Index = 0;
 	uint16 EntryID = 0;		// Entry ID from source data
 	uint16 SlotIndex = 0;		// Slot Index at Current Entry
 	const FZoneLaneProfile* Profile = nullptr;
@@ -1028,131 +1028,53 @@ struct FLaneConnectionCandidate
 	FSlotInfor SlotInfo;
 };
 
-static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneConnectionSlot& DestSlot,  FSlotInfor& SlotInfo)
+EZoneLaneTurnFlags ClassifyLaneConnectionTurn(const FVector& SourcePosition, const FVector& DestPosition,
+	const FVector& SourceForward, const FVector& SourceUp, const float StraightThresholdAngle, const bool bSameEntry)
 {
-	//=================================================================
-
-	FZoneLaneSlotType SlotType = SlotInfo.Type;
-	bool bFilterd = false;
-
-	if(SlotType==FZoneLaneSlotType::Custom)
+	if (bSameEntry)
 	{
-		if(SlotInfo.EntryID==DestSlot.EntryID && SlotInfo.SlotIndex==DestSlot.SlotIndex)
-		{
-			bFilterd=false;
-			
-		}
-		else
-		{
-			bFilterd = true;
-		}
-		
-		return bFilterd;
+		return EZoneLaneTurnFlags::TurnAround;
 	}
-
-
-	const float& TurnThresholdAngle = SlotInfo.TurnThresholdAngle;
-	
-	const float TurnThresholdAngleCos = FMath::Cos(FMath::DegreesToRadians(TurnThresholdAngle));
-
-	FVector DirToDest = (DestSlot.Position - SourceSlot.Position).GetSafeNormal();
-	const bool bIsTurning = FVector::DotProduct(SourceSlot.Forward, DirToDest) < TurnThresholdAngleCos;
-
-	// Use closest point on dest so that lane profile widths do not affect direction.
-	const FVector SourceSide = FVector::CrossProduct(SourceSlot.Forward, SourceSlot.Up);
-	const bool bIsLeftTurn = FVector::DotProduct(SourceSide, DirToDest) > 0.0f;
-	const bool bIsTurnAround = (SourceSlot.EntryID == DestSlot.EntryID);
-	
-	
-
-	//Save Cur Connection Type into SlotInfo
+	const float StraightThresholdCos = FMath::Cos(FMath::DegreesToRadians(StraightThresholdAngle));
+	const FVector DirToDest = (DestPosition - SourcePosition).GetSafeNormal();
+	const bool bIsTurning = FVector::DotProduct(SourceForward, DirToDest) < StraightThresholdCos;
 	if (!bIsTurning)
 	{
-		SlotInfo.Type = FZoneLaneSlotType::Straight;
+		return EZoneLaneTurnFlags::Straight;
 	}
-	else if (bIsTurnAround)
+	const FVector SourceSide = FVector::CrossProduct(SourceForward, SourceUp);
+	return FVector::DotProduct(SourceSide, DirToDest) > 0.0f ? EZoneLaneTurnFlags::LeftTurn : EZoneLaneTurnFlags::RightTurn;
+}
+
+static bool ConnectionFilter(const FLaneConnectionSlot& SourceSlot, const FLaneConnectionSlot& DestSlot,  FSlotInfor& SlotInfo)
+{
+	if (SlotInfo.bUseCustomDestination)
 	{
-		SlotInfo.Type = FZoneLaneSlotType::TurnAround;
+		SlotInfo.Type = FZoneLaneSlotType::Custom;
+		return SlotInfo.EntryID != DestSlot.EntryID || SlotInfo.SlotIndex != DestSlot.SlotIndex;
 	}
-	else if (bIsLeftTurn)
+	if (!FSlotInfor::IsValidTurnMask(SlotInfo.AllowedTurns))
 	{
-		SlotInfo.Type = FZoneLaneSlotType::LeftTurn;
+		return true;
 	}
-	else SlotInfo.Type = FZoneLaneSlotType::RightTurn;
+	const EZoneLaneTurnFlags TurnFlag = ClassifyLaneConnectionTurn(SourceSlot.Position, DestSlot.Position, SourceSlot.Forward,
+		SourceSlot.Up, SlotInfo.TurnThresholdAngle, SourceSlot.EntryID == DestSlot.EntryID);
+	SlotInfo.Type = FSlotInfor::GetPresetTypeForMask(static_cast<int32>(TurnFlag));
 
+	return (SlotInfo.AllowedTurns & static_cast<int32>(TurnFlag)) == 0
+		|| (TurnFlag == EZoneLaneTurnFlags::RightTurn && DestSlot.SlotIndex != 0);
+}
 
-	
-
-	switch (SlotType)
+static bool TryGetConnectionSlotInfo(const FZoneLaneSlotTypesArray& SlotTypes,
+	const FLaneConnectionSlot& SourceSlot, const FLaneConnectionSlot& DestSlot, FSlotInfor& OutSlotInfo)
+{
+	if (!SlotTypes.LaneSlots.IsValidIndex(SourceSlot.Index) || !SlotTypes.LaneSlots[SourceSlot.Index].bIsConfigured)
 	{
-	case FZoneLaneSlotType::LeftRight:
-	case FZoneLaneSlotType::LeftTurn:
-	case FZoneLaneSlotType::RightTurn:
-		if (!bIsTurning)
-			bFilterd=true;
-		if (SlotType == FZoneLaneSlotType::LeftTurn && !bIsLeftTurn)
-			bFilterd = true;
-		if (SlotType == FZoneLaneSlotType::RightTurn && bIsLeftTurn)
-			bFilterd = true;
-		if (bIsTurnAround)
-			bFilterd = true;
-		break;
-	case FZoneLaneSlotType::Straight:
-		if (bIsTurning)
-			bFilterd = true;
-		if (bIsTurnAround)
-			bFilterd = true;
-		break;
-	case FZoneLaneSlotType::StraightLeft:
-		if (bIsTurning&&!bIsLeftTurn)
-			bFilterd = true;
-		if (bIsTurnAround)
-			bFilterd = true;
-		break;
-	case FZoneLaneSlotType::StraightRight:
-		if (bIsTurning && bIsLeftTurn)
-			bFilterd = true;
-		if (bIsTurnAround)
-			bFilterd = true;
-		break;
-
-	case FZoneLaneSlotType::TurnAround:
-		if (!bIsTurnAround)
-			bFilterd = true;
-		break;
-	case FZoneLaneSlotType::LeftTurnAround:
-
-		if (!bIsLeftTurn)
-			bFilterd = true;
-		if(!bIsTurning)
-			bFilterd = true;
-		break;
-	}
-	//debug
-	//if (SourceSlot.EntryID == 1)
-	//{
-	//	UE_LOG(LogTemp, Log, TEXT("Source Index:%d, EntryID:%d,PointIndex:%d SlotType:%s"), SourceSlot.Index, SourceSlot.EntryID, SourceSlot.PointIndex, *SlotTypeToString(SlotType));
-	//	UE_LOG(LogTemp, Log, TEXT("== Dest   Index:%d, EntryID:%d,PointIndex:%d"), DestSlot.Index, DestSlot.EntryID, DestSlot.PointIndex);
-	//	UE_LOG(LogTemp, Log, TEXT("==== bIsTurning:%d bIsLeftTurn:%d bIsTurnAround:%d"), bIsTurning, bIsLeftTurn, bIsTurnAround);
-	//	UE_LOG(LogTemp, Log, TEXT("**************************** bFilterd:%d **********************************"),bFilterd);
-	//}
-
-
-	//UE_LOG(LogTemp, Log, TEXT("Source Index:%d/%d, Dest Index:%d/%d, SlotType:%s "),
-	//	SourceSlot.Index, SourceSlot.EntryID, DestSlot.Index, DestSlot.EntryID, *SlotTypeToString(SlotInfo.Type));
-	
-	//TODO: Using Full Connection and Filter by Dynamic Condition
-	//Only Keep the most Left Connection of TurnRight
-	if (SlotInfo.Type == FZoneLaneSlotType::RightTurn)
-	{
-		if(DestSlot.Index!=0)
-		{
-			bFilterd = true;
-		}
+		return true;
 	}
 
-	return bFilterd;
-	//=================================================================
+	OutSlotInfo = SlotTypes.LaneSlots[SourceSlot.Index];
+	return !ConnectionFilter(SourceSlot, DestSlot, OutSlotInfo);
 }
 
 
@@ -1215,9 +1137,10 @@ static void AppendLaneConnectionCandidates(TArray<FLaneConnectionCandidate>& Can
 
 		// If a connection exists, we'll just update the tags, otherwise create new.
 		FSlotInfor SlotInfo;
-		SlotInfo.Type = FZoneLaneSlotType::Straight;
-		SlotInfo.TangentScale = 1.0f;
-		AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotInfo);
+		if (TryGetConnectionSlotInfo(SlotTypes, SourceSlots[SourceIdx], DestSlots[DestIdx], SlotInfo))
+		{
+			AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotInfo);
+		}
 
 
 		return;
@@ -1234,41 +1157,27 @@ static void AppendLaneConnectionCandidates(TArray<FLaneConnectionCandidate>& Can
 			const int32 DestIdx = BestDestLaneIndex;
 
 			FSlotInfor SlotInfo;
-			SlotInfo.Type = FZoneLaneSlotType::Straight;
-			SlotInfo.TangentScale = 1.0f;
-			AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotInfo);
+			if (TryGetConnectionSlotInfo(SlotTypes, SourceSlots[SourceIdx], DestSlots[DestIdx], SlotInfo))
+			{
+				AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotInfo);
+			}
 		
 		}
 		
 		return;
 	}
 
-	const bool bOneLanePerDestination = EnumHasAnyFlags(ConnectionRestrictions, EZoneShapeLaneConnectionRestrictions::OneLanePerDestination);
-	if (1)
+	for (int32 SourceIdx = 0; SourceIdx < SourceNum; SourceIdx++)
 	{
-		for (int32 SourceIdx = 0; SourceIdx < SourceNum; SourceIdx++)
+		for (int32 DestIdx = 0; DestIdx < DestNum; DestIdx++)
 		{
-			for (int32 DestIdx = 0; DestIdx < DestNum; DestIdx++)
+			const FLaneConnectionSlot& SourceSlot = SourceSlots[SourceIdx];
+			const FLaneConnectionSlot& DestSlot = DestSlots[DestIdx];
+			FSlotInfor SlotInfo;
+			if (TryGetConnectionSlotInfo(SlotTypes, SourceSlot, DestSlot, SlotInfo))
 			{
-				const FLaneConnectionSlot& SourceSlot = SourceSlots[SourceIdx];
-				FSlotInfor SlotInfo;
-				
-				//UE_LOG(LogTemp, Log, TEXT("Source Index:%d, SlotTypesNumx:%d "), SourceSlot.Index, SlotTypes.LaneSlots.Num());
-				if (SourceSlot.Index< SlotTypes.LaneSlots.Num() )
-				{					
-					const FLaneConnectionSlot& DestSlot = DestSlots[DestIdx];
-					SlotInfo = SlotTypes.LaneSlots[SourceSlot.Index];
-
-					
-					if (ConnectionFilter(SourceSlot, DestSlot, SlotInfo))
-					{
-						continue;
-					}
-				}
-
-				AddOrUpdateConnection(Candidates, SourceSlots[SourceIdx].Index, DestSlots[DestIdx].Index, Tag, SlotInfo);
+				AddOrUpdateConnection(Candidates, SourceSlot.Index, DestSlot.Index, Tag, SlotInfo);
 			}
-
 		}
 	}
 }
@@ -1765,6 +1674,7 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 			int32 NearestOffset = MAX_int32;
 			int32 NearestSourceSlot = INDEX_NONE;
 			FZoneGraphTagMask NearestSlotTags = FZoneGraphTagMask::None;
+			FSlotInfor NearestSlotInfo;
 			for (const FLaneConnectionCandidate& Cand : Candidates)
 			{
 				if (DestSlots[Cand.DestSlot].PointIndex == DestPointIndex)
@@ -1772,25 +1682,25 @@ static void BuildLanesBetweenPoints(const FConnectionEntry& Source, TConstArrayV
 					const FZoneGraphTagMask SourceTags = SourceSlots[Cand.SourceSlot].LaneDesc.Tags;
 					if (SourceTags.ContainsAny(DestTags))
 					{
+						FSlotInfor SlotInfo;
+						if (!TryGetConnectionSlotInfo(SlotTypes, SourceSlots[Cand.SourceSlot], DestSlot, SlotInfo))
+						{
+							continue;
+						}
 						const int32 Offset = FMath::Abs(Cand.DestSlot - DestSlotIdx);
 						if (Offset < NearestOffset)
 						{
 							NearestOffset = Offset;
 							NearestSourceSlot = Cand.SourceSlot;
 							NearestSlotTags = SourceTags & DestTags;
+							NearestSlotInfo = SlotInfo;
 						}
 					}
 				}
 			}
 			if (NearestSourceSlot != INDEX_NONE)
 			{
-				FSlotInfor SlotInfo;
-				//TODO: Get Real Infor from Source Slot
-				SlotInfo.Type = FZoneLaneSlotType::Straight;
-				SlotInfo.TangentScale = 1.0f;
-				//SourceSlots[NearestSourceSlot].EntryID
-
-				Candidates.Add(FLaneConnectionCandidate(NearestSourceSlot, DestSlotIdx, NearestSlotTags, SlotInfo));
+				Candidates.Add(FLaneConnectionCandidate(NearestSourceSlot, DestSlotIdx, NearestSlotTags, NearestSlotInfo));
 			}
 		}
 	}

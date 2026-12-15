@@ -28,6 +28,9 @@ struct FZoneShapeLaneInternalLink
 namespace UE { namespace ZoneShape { namespace Utilities
 {
 
+ZONEGRAPH_API EZoneLaneTurnFlags ClassifyLaneConnectionTurn(const FVector& SourcePosition, const FVector& DestPosition,
+	const FVector& SourceForward, const FVector& SourceUp, float StraightThresholdAngle, bool bSameEntry);
+
 // Converts spline shape to a zone data.
 ZONEGRAPH_API void TessellateSplineShape(TConstArrayView<FZoneShapePoint> Points, const FZoneLaneProfile& LaneProfile, const FZoneGraphTagMask ZoneTags, const FMatrix& LocalToWorld,
 										 FZoneGraphStorage& OutZoneStorage, TArray<FZoneShapeLaneInternalLink>& OutInternalLinks);

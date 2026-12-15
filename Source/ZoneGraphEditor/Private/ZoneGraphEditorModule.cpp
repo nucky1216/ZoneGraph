@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "ZoneGraphEditorModule.h"
+#include "Editor.h"
 #include "Framework/Commands/UICommandInfo.h"
 #include "Editor/UnrealEdEngine.h"
 #include "Framework/Commands/Commands.h"
@@ -10,6 +11,8 @@
 #include "ToolMenus.h"
 #include "UnrealEdGlobals.h"
 #include "ZoneGraphDelegates.h"
+#include "ZoneGraphSettings.h"
+#include "ZoneGraphSubsystem.h"
 #include "ZoneGraphEditorStyle.h"
 #include "ZoneGraphTagDetails.h"
 #include "ZoneGraphTagFilterDetails.h"
@@ -56,6 +59,7 @@ public:
 
 void FZoneGraphEditorModule::StartupModule()
 {
+	FEditorDelegates::BeginPIE.AddRaw(this, &FZoneGraphEditorModule::OnBeginPIE);
 	FZoneGraphEditorCommands::Register();
 
 	FZoneGraphEditorStyle::Initialize();
@@ -85,6 +89,7 @@ void FZoneGraphEditorModule::StartupModule()
 
 void FZoneGraphEditorModule::ShutdownModule()
 {
+	FEditorDelegates::BeginPIE.RemoveAll(this);
 	UToolMenus::UnRegisterStartupCallback(this);
 	UToolMenus::UnregisterOwner(this);
 
@@ -152,6 +157,19 @@ void FZoneGraphEditorModule::OnBuildZoneGraph()
 #if WITH_EDITOR
 	UE::ZoneGraphDelegates::OnZoneGraphRequestRebuild.Broadcast();
 #endif
+}
+
+void FZoneGraphEditorModule::OnBeginPIE(const bool)
+{
+	const UZoneGraphSettings* Settings = GetDefault<UZoneGraphSettings>();
+	UWorld* EditorWorld = GEditor != nullptr ? GEditor->GetEditorWorldContext().World() : nullptr;
+	if (Settings != nullptr && Settings->ShouldBuildZoneGraphBeforePIE() && EditorWorld != nullptr)
+	{
+		if (UZoneGraphSubsystem* ZoneGraph = EditorWorld->GetSubsystem<UZoneGraphSubsystem>())
+		{
+			ZoneGraph->RebuildDirtyGraphBeforePIE();
+		}
+	}
 }
 
 

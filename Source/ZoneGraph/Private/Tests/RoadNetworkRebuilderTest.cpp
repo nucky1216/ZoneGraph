@@ -1,14 +1,29 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "Misc/AutomationTest.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/ScopeExit.h"
+#include "Serialization/CustomVersion.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
+#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 
 #include "RoadNetworkRebuilder.h"
+#include "ZoneGraphBuilder.h"
+#include "ZoneGraphSettings.h"
 #include "ZoneGraphTypes.h"
+#include "ZoneShapeComponent.h"
+#include "ZoneShapeUtilities.h"
 
-#if WITH_DEV_AUTOMATION_TESTS
+#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 namespace ZoneGraphRoadNetworkRebuilderTest
 {
+	struct FBuilderTestAccess : FZoneGraphBuilder
+	{
+		using FZoneGraphBuilder::AppendShapeToZoneStorage;
+	};
+
 	/** 造一个正 n 边形路口，所有点共用同一份 lane profile，SlotTypes 全为同一种约束。
 	 *  点的朝向指向多边形内部，与 UZoneShapeComponent 的约定一致（见 ZoneGraphBuilder.cpp:399-400）。
 	 *
@@ -53,8 +68,7 @@ namespace ZoneGraphRoadNetworkRebuilderTest
 
 			FZoneLaneSlotTypesArray Slots;
 			FSlotInfor Slot;
-			// 逐个显式赋值。FSlotInfor 原本没有默认初始化器（已补上），这里仍写全，避免测试依赖默认值
-			Slot.Type = SlotType;
+			Slot.SetPresetType(SlotType);
 			Slot.TangentScale = 1.0f;
 			Slot.TurnThresholdAngle = 25.0f;
 			Slot.EntryID = 0;
@@ -108,6 +122,33 @@ bool FRoadNetworkRebuilderEmptyTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkBuilderEmptySlotsTest,
+	"ZoneGraph.RoadNetworkRebuilder.BuilderSkipsEmptySlotsSafely",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkBuilderEmptySlotsTest::RunTest(const FString& Parameters)
+{
+	UZoneShapeComponent* Shape = NewObject<UZoneShapeComponent>();
+	Shape->SetShapeType(FZoneShapeType::Polygon);
+	Shape->SlotTypes.Reset();
+
+	FZoneGraphStorage Storage;
+	TArray<FZoneShapeLaneInternalLink> InternalLinks;
+	FZoneGraphBuildData BuildData;
+	ZoneGraphRoadNetworkRebuilderTest::FBuilderTestAccess::AppendShapeToZoneStorage(
+		*Shape, FMatrix::Identity, Storage, InternalLinks, &BuildData);
+
+	TestEqual(TEXT("An empty polygon does not add a zone"), Storage.Zones.Num(), 0);
+	TestEqual(TEXT("An empty polygon has no build mapping"), BuildData.ZoneShapeComponentBuildData.Num(), 0);
+
+	Storage.Zones.AddDefaulted();
+	ZoneGraphRoadNetworkRebuilderTest::FBuilderTestAccess::AppendShapeToZoneStorage(
+		*Shape, FMatrix::Identity, Storage, InternalLinks, &BuildData);
+	TestEqual(TEXT("Existing zones remain unchanged"), Storage.Zones.Num(), 1);
+	TestEqual(TEXT("No invalid mapping is created after another zone"), BuildData.ZoneShapeComponentBuildData.Num(), 0);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkRebuilderRingTest,
 	"ZoneGraph.RoadNetworkRebuilder.RingProducesConsistentStorage",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -130,6 +171,71 @@ bool FRoadNetworkRebuilderRingTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkRebuilderPublicationGuardTest,
+	"ZoneGraph.RoadNetworkRebuilder.PublicationRejectsIncompleteSnapshots",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkRebuilderPublicationGuardTest::RunTest(const FString& Parameters)
+{
+	FZoneShapeSnapshot Snapshot = ZoneGraphRoadNetworkRebuilderTest::MakeRingIntersection(4, 1000.0f, FZoneLaneSlotType::Straight);
+	Snapshot.ZoneIndex = 0;
+	for (int32 PointIndex = 0; PointIndex < Snapshot.Points.Num(); ++PointIndex)
+	{
+		Snapshot.Points[PointIndex].TangentLength = Snapshot.LaneProfiles[PointIndex].GetLanesTotalWidth() * 0.5f;
+	}
+	Snapshot.AdjustedPoints = Snapshot.Points;
+
+	TArray<FZoneShapeSnapshot> Snapshots;
+	Snapshots.Add(Snapshot);
+	FZoneGraphStorage Storage;
+	const FZoneGraphDataHandle OriginalHandle(3, 5);
+	Storage.DataHandle = OriginalHandle;
+	FString Error;
+	const bool bBuilt = FRoadNetworkRebuilder::TryRebuild(Snapshots, Storage, Error);
+	TestTrue(FString::Printf(TEXT("Complete input builds successfully: %s"), *Error), bBuilt);
+	if (!bBuilt || Storage.LanePoints.Num() == 0)
+	{
+		return false;
+	}
+
+	const int32 OriginalZoneCount = Storage.Zones.Num();
+	const int32 OriginalLaneCount = Storage.Lanes.Num();
+	const FVector OriginalFirstPoint = Storage.LanePoints[0];
+	TestTrue(TEXT("Successful rebuild keeps the data handle"), Storage.DataHandle == OriginalHandle);
+
+	auto ExpectRejected = [this, &Storage, &Error, OriginalZoneCount, OriginalLaneCount, OriginalFirstPoint, OriginalHandle]
+		(const TCHAR* Description, const TArray<FZoneShapeSnapshot>& InvalidSnapshots)
+	{
+		TestFalse(Description, FRoadNetworkRebuilder::TryRebuild(InvalidSnapshots, Storage, Error));
+		TestFalse(TEXT("Rejection provides a reason"), Error.IsEmpty());
+		TestEqual(TEXT("Rejected rebuild preserves zone count"), Storage.Zones.Num(), OriginalZoneCount);
+		TestEqual(TEXT("Rejected rebuild preserves lane count"), Storage.Lanes.Num(), OriginalLaneCount);
+		TestTrue(TEXT("Rejected rebuild preserves handle"), Storage.DataHandle == OriginalHandle);
+		TestTrue(TEXT("Rejected rebuild preserves lane geometry"),
+			Storage.LanePoints.Num() > 0 && Storage.LanePoints[0].Equals(OriginalFirstPoint));
+	};
+
+	ExpectRejected(TEXT("Empty snapshots are rejected"), TArray<FZoneShapeSnapshot>());
+	TArray<FZoneShapeSnapshot> InvalidSnapshots = Snapshots;
+	InvalidSnapshots[0].AdjustedPoints.Reset();
+	ExpectRejected(TEXT("Missing adjusted points are rejected"), InvalidSnapshots);
+	InvalidSnapshots = Snapshots;
+	InvalidSnapshots[0].ZoneIndex = INDEX_NONE;
+	ExpectRejected(TEXT("Missing zone mapping is rejected"), InvalidSnapshots);
+	InvalidSnapshots = Snapshots;
+	InvalidSnapshots[0].SlotTypes[0].LaneSlots[0].AllowedTurns = 16;
+	ExpectRejected(TEXT("Invalid active entry masks are rejected"), InvalidSnapshots);
+	InvalidSnapshots = Snapshots;
+	InvalidSnapshots[0].Points[0].TangentLength += 100.0f;
+	ExpectRejected(TEXT("Stale profile geometry is rejected"), InvalidSnapshots);
+	InvalidSnapshots = Snapshots;
+	InvalidSnapshots.Add(Snapshot);
+	InvalidSnapshots[1].ZoneIndex = 1;
+	InvalidSnapshots[1].SlotTypes.Reset();
+	ExpectRejected(TEXT("A skipped shape cannot publish a partial graph"), InvalidSnapshots);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkRebuilderForwardOnlyProfileTest,
 	"ZoneGraph.RoadNetworkRebuilder.ForwardOnlyProfileProducesNoConnection",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -146,6 +252,448 @@ bool FRoadNetworkRebuilderForwardOnlyProfileTest::RunTest(const FString& Paramet
 
 	TestEqual(TEXT("仍会产生 zone"), Storage.Zones.Num(), 1);
 	TestEqual(TEXT("但没有任何连接车道"), Storage.Lanes.Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkRebuilderZeroLanePublicationTest,
+	"ZoneGraph.RoadNetworkRebuilder.ZeroLanePublicationIsRejected",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkRebuilderZeroLanePublicationTest::RunTest(const FString& Parameters)
+{
+	FZoneShapeSnapshot CompleteSnapshot = ZoneGraphRoadNetworkRebuilderTest::MakeRingIntersection(4, 1000.0f, FZoneLaneSlotType::Straight);
+	FZoneShapeSnapshot NoExitSnapshot = ZoneGraphRoadNetworkRebuilderTest::MakeRingIntersection(4, 1000.0f, FZoneLaneSlotType::Straight, false);
+	for (FZoneShapeSnapshot* Snapshot : { &CompleteSnapshot, &NoExitSnapshot })
+	{
+		Snapshot->ZoneIndex = 0;
+		for (int32 PointIndex = 0; PointIndex < Snapshot->Points.Num(); ++PointIndex)
+		{
+			Snapshot->Points[PointIndex].TangentLength = Snapshot->LaneProfiles[PointIndex].GetLanesTotalWidth() * 0.5f;
+		}
+		Snapshot->AdjustedPoints = Snapshot->Points;
+	}
+
+	TArray<FZoneShapeSnapshot> Snapshots;
+	Snapshots.Add(CompleteSnapshot);
+	FZoneGraphStorage Storage;
+	const FZoneGraphDataHandle OriginalHandle(3, 5);
+	Storage.DataHandle = OriginalHandle;
+	FString Error;
+	const bool bPublished = FRoadNetworkRebuilder::TryRebuild(Snapshots, Storage, Error);
+	TestTrue(TEXT("A connected graph can be published"), bPublished);
+	if (!bPublished || Storage.Lanes.IsEmpty() || Storage.LanePoints.IsEmpty())
+	{
+		AddError(TEXT("The initial graph must contain lanes and geometry"));
+		return false;
+	}
+	const int32 OriginalLaneCount = Storage.Lanes.Num();
+	const int32 OriginalLinkCount = Storage.LaneLinks.Num();
+	const FVector OriginalFirstPoint = Storage.LanePoints[0];
+
+	Snapshots[0] = NoExitSnapshot;
+	TestFalse(TEXT("A complete snapshot with no outgoing lanes is rejected"), FRoadNetworkRebuilder::TryRebuild(Snapshots, Storage, Error));
+	TestTrue(TEXT("Rejection provides a reason"), !Error.IsEmpty());
+	TestEqual(TEXT("The previous lanes remain intact"), Storage.Lanes.Num(), OriginalLaneCount);
+	TestEqual(TEXT("The previous links remain intact"), Storage.LaneLinks.Num(), OriginalLinkCount);
+	TestTrue(TEXT("The previous geometry remains intact"), Storage.LanePoints.Num() > 0 && Storage.LanePoints[0].Equals(OriginalFirstPoint));
+	TestTrue(TEXT("The data handle remains unchanged"), Storage.DataHandle == OriginalHandle);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkSnapshotProfileEditTest,
+	"ZoneGraph.RoadNetworkRebuilder.ProfileEditUpdatesGeometryAndSlots",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkSnapshotProfileEditTest::RunTest(const FString& Parameters)
+{
+	FZoneShapeSnapshot Snapshot = ZoneGraphRoadNetworkRebuilderTest::MakeRingIntersection(4, 1000.0f, FZoneLaneSlotType::Straight);
+	Snapshot.AdjustedPoints = Snapshot.Points;
+	FZoneLaneProfile NewProfile = Snapshot.LaneProfiles[0];
+	FZoneLaneDesc ExtraLane = NewProfile.Lanes[0];
+	ExtraLane.Width = 500.0f;
+	NewProfile.Lanes.Add(ExtraLane);
+	const float ExpectedHalfWidth = NewProfile.GetLanesTotalWidth() * 0.5f;
+
+	TestTrue(TEXT("A valid polygon entry accepts the profile"), Snapshot.SetLaneProfileForEntry(0, NewProfile));
+	TestEqual(TEXT("Authored point width is updated"), Snapshot.Points[0].TangentLength, ExpectedHalfWidth);
+	TestEqual(TEXT("Adjusted point width is updated"), Snapshot.AdjustedPoints[0].TangentLength, ExpectedHalfWidth);
+	TestEqual(TEXT("New lanes do not invent constraints for missing slots"), Snapshot.SlotTypes[0].LaneSlots.Num(), 1);
+	TestTrue(TEXT("A new incoming lane can be configured"), Snapshot.SetSlotTurnMaskForEntry(0, 1, 2));
+	const FZoneLaneProfile OriginalProfile = Snapshot.LaneProfiles[1];
+	TestTrue(TEXT("The profile can shrink"), Snapshot.SetLaneProfileForEntry(0, OriginalProfile));
+	TestEqual(TEXT("Shrinking preserves inactive slot data"), Snapshot.SlotTypes[0].LaneSlots.Num(), 2);
+	TestTrue(TEXT("The profile can expand again"), Snapshot.SetLaneProfileForEntry(0, NewProfile));
+	TestEqual(TEXT("Expansion restores the previously configured slot"), Snapshot.SlotTypes[0].LaneSlots[1].AllowedTurns, 2);
+
+	Snapshot.Points[1].bReverseLaneProfile = true;
+	Snapshot.AdjustedPoints[1].bReverseLaneProfile = true;
+	TestTrue(TEXT("A reversed entry accepts the profile"), Snapshot.SetLaneProfileForEntry(1, NewProfile));
+	TestEqual(TEXT("Reversed slots use the effective direction"), Snapshot.SlotTypes[1].LaneSlots.Num(), 1);
+
+	FZoneShapeSnapshot InvalidSnapshot = Snapshot;
+	InvalidSnapshot.AdjustedPoints.Reset();
+	const int32 OriginalLaneCount = InvalidSnapshot.LaneProfiles[2].Lanes.Num();
+	TestFalse(TEXT("An incomplete entry is rejected"), InvalidSnapshot.SetLaneProfileForEntry(2, NewProfile));
+	TestEqual(TEXT("Rejected profile leaves the snapshot unchanged"), InvalidSnapshot.LaneProfiles[2].Lanes.Num(), OriginalLaneCount);
+
+	FZoneShapeSnapshot Spline;
+	Spline.ShapeType = FZoneShapeType::Spline;
+	Spline.LaneProfiles.Add(Snapshot.LaneProfiles[0]);
+	Spline.Points.AddDefaulted(2);
+	Spline.Points[0].TangentLength = 123.0f;
+	Spline.AdjustedPoints = Spline.Points;
+	TestTrue(TEXT("A spline accepts its common profile"), Spline.SetLaneProfileForEntry(0, NewProfile));
+	TestEqual(TEXT("Spline control tangent is not overwritten"), Spline.Points[0].TangentLength, 123.0f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkProfileAutoTangentTest,
+	"ZoneGraph.RoadNetworkRebuilder.ProfileEditMatchesShapeAutoTangents",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkProfileAutoTangentTest::RunTest(const FString& Parameters)
+{
+	FZoneLaneProfile OriginalProfile;
+	OriginalProfile.Name = TEXT("ProfileAutoTangentOriginal");
+	FZoneLaneDesc IncomingLane;
+	IncomingLane.Width = 350.0f;
+	OriginalProfile.Lanes.Add(IncomingLane);
+	FZoneLaneDesc OutgoingLane = IncomingLane;
+	OutgoingLane.Direction = EZoneLaneDirection::Backward;
+	OriginalProfile.Lanes.Add(OutgoingLane);
+	FZoneLaneProfile WideProfile = OriginalProfile;
+	WideProfile.ID = FGuid::NewGuid();
+	WideProfile.Name = TEXT("ProfileAutoTangentWide");
+	WideProfile.Lanes[0].Width = 850.0f;
+
+	TArray<FZoneLaneProfile>& Profiles = const_cast<TArray<FZoneLaneProfile>&>(GetMutableDefault<UZoneGraphSettings>()->GetLaneProfiles());
+	Profiles.Add(OriginalProfile);
+	Profiles.Add(WideProfile);
+	ON_SCOPE_EXIT
+	{
+		Profiles.RemoveAll([&OriginalProfile, &WideProfile](const FZoneLaneProfile& Profile)
+		{
+			return Profile.ID == OriginalProfile.ID || Profile.ID == WideProfile.ID;
+		});
+	};
+
+	UZoneShapeComponent* Shape = NewObject<UZoneShapeComponent>();
+	Shape->SetShapeType(FZoneShapeType::Polygon);
+	Shape->SetCommonLaneProfile(FZoneLaneProfileRef(OriginalProfile));
+	TArray<FZoneShapePoint>& ShapePoints = Shape->GetMutablePoints();
+	ShapePoints.Reset();
+	ShapePoints.Emplace(FVector(1500.0, 0.0, 0.0));
+	ShapePoints.Emplace(FVector(500.0, 1000.0, 0.0));
+	ShapePoints.Emplace(FVector(-500.0, 1000.0, 0.0));
+	ShapePoints.Emplace(FVector(-1500.0, 0.0, 0.0));
+	ShapePoints.Emplace(FVector(-500.0, -1000.0, 0.0));
+	ShapePoints.Emplace(FVector(500.0, -1000.0, 0.0));
+	ShapePoints[0].Type = FZoneShapePointType::LaneProfile;
+	ShapePoints[0].SetRotationFromForwardAndUp(FVector::BackwardVector, FVector::UpVector);
+	ShapePoints[1].Type = FZoneShapePointType::AutoBezier;
+	ShapePoints[1].Rotation.Roll = 17.0f;
+	ShapePoints[2].Type = FZoneShapePointType::Sharp;
+	ShapePoints[2].Rotation.Roll = 9.0f;
+	ShapePoints[3].Type = FZoneShapePointType::LaneProfile;
+	ShapePoints[3].SetRotationFromForwardAndUp(FVector::ForwardVector, FVector::UpVector);
+	ShapePoints[4].Type = FZoneShapePointType::AutoBezier;
+	ShapePoints[5].Type = FZoneShapePointType::Sharp;
+	Shape->SlotTypes.SetNum(ShapePoints.Num());
+	Shape->UpdateShape();
+
+	FZoneShapeSnapshot Snapshot;
+	Snapshot.ShapeType = FZoneShapeType::Polygon;
+	Snapshot.ZoneIndex = 0;
+	Snapshot.Points.Append(Shape->GetPoints());
+	Snapshot.AdjustedPoints = Snapshot.Points;
+	Snapshot.AdjustedPoints[0].Position += FVector(10.0, 20.0, 0.0);
+	Snapshot.AdjustedPoints[0].Rotation.Yaw += 7.0f;
+	Snapshot.SlotTypes = Shape->SlotTypes;
+	for (int32 Index = 0; Index < Snapshot.Points.Num(); ++Index)
+	{
+		Snapshot.LaneProfiles.Add(OriginalProfile);
+	}
+	const FZoneShapePoint OriginalAutoPoint = Snapshot.Points[1];
+	const FVector SnappedPosition = Snapshot.AdjustedPoints[0].Position;
+	const FRotator SnappedRotation = Snapshot.AdjustedPoints[0].Rotation;
+	FZoneShapeSnapshot Unchanged = Snapshot;
+	TestTrue(TEXT("The original profile can be selected again"), Unchanged.SetLaneProfileForEntry(0, OriginalProfile));
+	TestTrue(TEXT("Selecting the current profile does not alter correct geometry"),
+		FZoneShapeSnapshot::StaticStruct()->CompareScriptStruct(&Unchanged, &Snapshot, 0));
+	FZoneLaneProfile EqualWidthProfile = OriginalProfile;
+	EqualWidthProfile.ID = FGuid::NewGuid();
+	EqualWidthProfile.Lanes[0].Width -= 100.0f;
+	EqualWidthProfile.Lanes[1].Width += 100.0f;
+	FZoneShapeSnapshot EqualWidthDraft = Snapshot;
+	TestTrue(TEXT("A different profile with the same total width can be staged"), EqualWidthDraft.SetLaneProfileForEntry(0, EqualWidthProfile));
+	for (int32 Index = 0; Index < Snapshot.Points.Num(); ++Index)
+	{
+		TestTrue(FString::Printf(TEXT("Equal-width profile preserves authored point %d"), Index),
+			FZoneShapePoint::StaticStruct()->CompareScriptStruct(&Snapshot.Points[Index], &EqualWidthDraft.Points[Index], 0));
+		TestTrue(FString::Printf(TEXT("Equal-width profile preserves adjusted point %d"), Index),
+			FZoneShapePoint::StaticStruct()->CompareScriptStruct(&Snapshot.AdjustedPoints[Index], &EqualWidthDraft.AdjustedPoints[Index], 0));
+	}
+	FZoneShapeSnapshot ReversedDraft = Snapshot;
+	ReversedDraft.Points[0].bReverseLaneProfile = true;
+	ReversedDraft.AdjustedPoints[0].bReverseLaneProfile = true;
+	TestTrue(TEXT("A reversed entry accepts the wider profile"), ReversedDraft.SetLaneProfileForEntry(0, WideProfile));
+	FZoneLaneProfile ExpectedReversed = WideProfile;
+	ExpectedReversed.ReverseLanes();
+	TestTrue(TEXT("The reversed entry retains its effective lane order"), ReversedDraft.GetEffectiveLaneProfile(0).Lanes == ExpectedReversed.Lanes);
+	TestEqual(TEXT("Reversing does not change the profile width"), ReversedDraft.AdjustedPoints[0].TangentLength, WideProfile.GetLanesTotalWidth() * 0.5f);
+
+	TestTrue(TEXT("The wider profile is staged"), Snapshot.SetLaneProfileForEntry(0, WideProfile));
+	ShapePoints[0].LaneProfile = Shape->AddUniquePerPointLaneProfile(FZoneLaneProfileRef(WideProfile));
+	Shape->UpdateShape();
+	TestTrue(TEXT("The test changes an adjacent automatic tangent"),
+		!OriginalAutoPoint.Rotation.Equals(ShapePoints[1].Rotation, KINDA_SMALL_NUMBER)
+		|| !FMath::IsNearlyEqual(OriginalAutoPoint.TangentLength, ShapePoints[1].TangentLength));
+	for (int32 Index = 0; Index < ShapePoints.Num(); ++Index)
+	{
+		TestTrue(FString::Printf(TEXT("Authored point %d matches the editor tangent"), Index),
+			Snapshot.Points[Index].Rotation.Equals(ShapePoints[Index].Rotation, KINDA_SMALL_NUMBER)
+			&& FMath::IsNearlyEqual(Snapshot.Points[Index].TangentLength, ShapePoints[Index].TangentLength));
+		if (Index != 0)
+		{
+			TestTrue(FString::Printf(TEXT("Adjusted point %d retains the editor tangent"), Index),
+				Snapshot.AdjustedPoints[Index].Rotation.Equals(ShapePoints[Index].Rotation, KINDA_SMALL_NUMBER)
+				&& FMath::IsNearlyEqual(Snapshot.AdjustedPoints[Index].TangentLength, ShapePoints[Index].TangentLength));
+		}
+	}
+	TestTrue(TEXT("The adjusted connector position is preserved"), Snapshot.AdjustedPoints[0].Position.Equals(SnappedPosition));
+	TestTrue(TEXT("The adjusted connector orientation is preserved"), Snapshot.AdjustedPoints[0].Rotation.Equals(SnappedRotation));
+	TestEqual(TEXT("The adjusted connector gets the new half-width"), Snapshot.AdjustedPoints[0].TangentLength, WideProfile.GetLanesTotalWidth() * 0.5f);
+
+	FZoneShapeSnapshot Unsnapped = Snapshot;
+	Unsnapped.AdjustedPoints = Unsnapped.Points;
+	FZoneGraphStorage RuntimeStorage;
+	FRoadNetworkRebuilder::Rebuild(TArray<FZoneShapeSnapshot>{ Unsnapped }, RuntimeStorage);
+	FZoneGraphStorage EditorStorage;
+	TArray<FZoneShapeLaneInternalLink> Links;
+	ZoneGraphRoadNetworkRebuilderTest::FBuilderTestAccess::AppendShapeToZoneStorage(*Shape, FMatrix::Identity, EditorStorage, Links, nullptr);
+	if (TestEqual(TEXT("Runtime and editor produce the same number of boundary points"), RuntimeStorage.BoundaryPoints.Num(), EditorStorage.BoundaryPoints.Num()))
+	{
+		for (int32 Index = 0; Index < EditorStorage.BoundaryPoints.Num(); ++Index)
+		{
+			TestTrue(FString::Printf(TEXT("Runtime boundary point %d matches the editor"), Index),
+				RuntimeStorage.BoundaryPoints[Index].Equals(EditorStorage.BoundaryPoints[Index], KINDA_SMALL_NUMBER));
+		}
+	}
+	TestTrue(TEXT("The original profile can be restored"), Snapshot.SetLaneProfileForEntry(0, OriginalProfile));
+	ShapePoints[0].LaneProfile = FZoneShapePoint::InheritLaneProfile;
+	Shape->UpdateShape();
+	for (int32 Index = 0; Index < ShapePoints.Num(); ++Index)
+	{
+		TestTrue(FString::Printf(TEXT("Restored point %d matches the editor tangent"), Index),
+			Snapshot.Points[Index].Rotation.Equals(ShapePoints[Index].Rotation, KINDA_SMALL_NUMBER)
+			&& FMath::IsNearlyEqual(Snapshot.Points[Index].TangentLength, ShapePoints[Index].TangentLength));
+	}
+	TestTrue(TEXT("Restoring the profile preserves the adjusted connector position"), Snapshot.AdjustedPoints[0].Position.Equals(SnappedPosition));
+	TestTrue(TEXT("Restoring the profile preserves the adjusted connector orientation"), Snapshot.AdjustedPoints[0].Rotation.Equals(SnappedRotation));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkSnapshotSlotEditTest,
+	"ZoneGraph.RoadNetworkRebuilder.SlotEditRejectsInvalidIndices",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkSnapshotSlotEditTest::RunTest(const FString& Parameters)
+{
+	FZoneShapeSnapshot Snapshot = ZoneGraphRoadNetworkRebuilderTest::MakeRingIntersection(4, 1000.0f, FZoneLaneSlotType::Straight);
+	const FZoneLaneDesc ExtraLane = Snapshot.LaneProfiles[0].Lanes[0];
+	Snapshot.LaneProfiles[0].Lanes.Add(ExtraLane);
+	Snapshot.SlotTypes[0].LaneSlots.Reset();
+
+	TestFalse(TEXT("Negative slot is rejected"), Snapshot.SetSlotTypeForEntry(0, -1, FZoneLaneSlotType::LeftTurn));
+	TestFalse(TEXT("Slot outside the physical profile is rejected"), Snapshot.SetSlotTypeForEntry(0, 2, FZoneLaneSlotType::LeftTurn));
+	TestFalse(TEXT("Extremely large slot is rejected"), Snapshot.SetSlotTypeForEntry(0, MAX_int32, FZoneLaneSlotType::LeftTurn));
+	TestFalse(TEXT("Invalid entry is rejected"), Snapshot.SetSlotTypeForEntry(-1, 0, FZoneLaneSlotType::LeftTurn));
+	TestFalse(TEXT("Invalid enum is rejected"), Snapshot.SetSlotTypeForEntry(0, 0, static_cast<FZoneLaneSlotType>(255)));
+	TestFalse(TEXT("The internal mask marker is not a preset"), Snapshot.SetSlotTypeForEntry(0, 0, FZoneLaneSlotType::UseTurnMask));
+	TestFalse(TEXT("Unknown mask bits are rejected"), Snapshot.SetSlotTurnMaskForEntry(0, 0, 16));
+	TestFalse(TEXT("Negative masks are rejected"), Snapshot.SetSlotTurnMaskForEntry(0, 0, -1));
+	TestEqual(TEXT("Rejected edits do not add slots"), Snapshot.SlotTypes[0].LaneSlots.Num(), 0);
+
+	TestTrue(TEXT("A physical slot can fill missing constraints"), Snapshot.SetSlotTypeForEntry(0, 1, FZoneLaneSlotType::LeftTurn));
+	TestEqual(TEXT("Missing constraints are filled only through the requested physical slot"), Snapshot.SlotTypes[0].LaneSlots.Num(), 2);
+	TestFalse(TEXT("The intermediate missing slot remains unconfigured"), Snapshot.SlotTypes[0].LaneSlots[0].bIsConfigured);
+	TestTrue(TEXT("The requested slot is configured"), Snapshot.SlotTypes[0].LaneSlots[1].bIsConfigured);
+	TestTrue(TEXT("The requested slot has the new type"), Snapshot.SlotTypes[0].LaneSlots[1].Type == FZoneLaneSlotType::LeftTurn);
+
+	Snapshot.Points[0].bReverseLaneProfile = true;
+	TestFalse(TEXT("A reversed profile uses its effective incoming count"), Snapshot.SetSlotTypeForEntry(0, 1, FZoneLaneSlotType::RightTurn));
+	TestTrue(TEXT("A rejected edit preserves the existing type"), Snapshot.SlotTypes[0].LaneSlots[1].Type == FZoneLaneSlotType::LeftTurn);
+	TestTrue(TEXT("A physical slot accepts an arbitrary mask"), Snapshot.SetSlotTurnMaskForEntry(0, 0, 9));
+	TestTrue(TEXT("Editing an unconfigured slot marks it configured"), Snapshot.SlotTypes[0].LaneSlots[0].bIsConfigured);
+	TestEqual(TEXT("The mask is stored on the authored slot"), Snapshot.SlotTypes[0].LaneSlots[0].AllowedTurns, 9);
+	TestTrue(TEXT("The combination has the mask marker"), Snapshot.SlotTypes[0].LaneSlots[0].GetPresetType() == FZoneLaneSlotType::UseTurnMask);
+	TestFalse(TEXT("An invalid edit is rejected without changing the mask"), Snapshot.SetSlotTurnMaskForEntry(0, 0, 32));
+	TestEqual(TEXT("The previous mask remains intact"), Snapshot.SlotTypes[0].LaneSlots[0].AllowedTurns, 9);
+	Snapshot.SlotTypes[0].LaneSlots[0].bIsConfigured = false;
+	TestTrue(TEXT("A missing slot accepts a custom destination preset"), Snapshot.SetSlotTypeForEntry(0, 0, FZoneLaneSlotType::Custom));
+	TestTrue(TEXT("A custom destination also marks the slot configured"), Snapshot.SlotTypes[0].LaneSlots[0].bIsConfigured);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkSparseSlotsCompatibilityTest,
+	"ZoneGraph.RoadNetworkRebuilder.SparseSlotsPreserveLegacyRouting",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkSparseSlotsCompatibilityTest::RunTest(const FString& Parameters)
+{
+	FZoneShapeSnapshot Snapshot = ZoneGraphRoadNetworkRebuilderTest::MakeRingIntersection(4, 10000.0f, FZoneLaneSlotType::StrLeftRightRound);
+	Snapshot.ZoneIndex = 0;
+	for (int32 PointIndex = 0; PointIndex < Snapshot.Points.Num(); ++PointIndex)
+	{
+		FZoneLaneProfile& Profile = Snapshot.LaneProfiles[PointIndex];
+		const FZoneLaneDesc IncomingLane = Profile.Lanes[0];
+		const FZoneLaneDesc OutgoingLane = Profile.Lanes[1];
+		Profile.Lanes = { IncomingLane, IncomingLane, IncomingLane, OutgoingLane, OutgoingLane };
+		Snapshot.Points[PointIndex].TangentLength = Profile.GetLanesTotalWidth() * 0.5f;
+	}
+	Snapshot.AdjustedPoints = Snapshot.Points;
+	TArray<FSlotInfor>& ExtraSlots = Snapshot.SlotTypes[1].LaneSlots;
+	ExtraSlots.SetNum(4);
+	ExtraSlots[1].bIsConfigured = false;
+	ExtraSlots[2].bIsConfigured = false;
+	ExtraSlots[3].AllowedTurns = 32;
+	Snapshot.SlotTypes.AddDefaulted_GetRef().LaneSlots.AddDefaulted_GetRef().AllowedTurns = 32;
+
+	FZoneGraphStorage LegacyStorage;
+	FRoadNetworkRebuilder::Rebuild(TArray<FZoneShapeSnapshot>{ Snapshot }, LegacyStorage);
+	FZoneGraphStorage ValidatedStorage;
+	FString Error;
+	if (!TestTrue(FString::Printf(TEXT("Sparse and extra slots validate: %s"), *Error),
+		FRoadNetworkRebuilder::TryRebuild(TArray<FZoneShapeSnapshot>{ Snapshot }, ValidatedStorage, Error)))
+	{
+		AddError(Error);
+		return false;
+	}
+	TestTrue(TEXT("Validated rebuild matches every reflected legacy storage field"),
+		FZoneGraphStorage::StaticStruct()->CompareScriptStruct(&LegacyStorage, &ValidatedStorage, 0));
+
+	FZoneShapeSnapshot Materialized = Snapshot;
+	TestTrue(TEXT("The last physical slot can be materialized"), Materialized.SetSlotTurnMaskForEntry(0, 2, 0));
+	TestFalse(TEXT("The intermediate physical slot remains unconfigured"), Materialized.SlotTypes[0].LaneSlots[1].bIsConfigured);
+	Materialized.SlotTypes[0].LaneSlots[2].bIsConfigured = false;
+	FZoneGraphStorage MaterializedStorage;
+	TestTrue(TEXT("Explicit unconfigured slots validate"), FRoadNetworkRebuilder::TryRebuild(TArray<FZoneShapeSnapshot>{ Materialized }, MaterializedStorage, Error));
+	TestTrue(TEXT("Unconfigured placeholders reproduce the complete legacy graph"),
+		FZoneGraphStorage::StaticStruct()->CompareScriptStruct(&LegacyStorage, &MaterializedStorage, 0));
+
+	FZoneShapeSnapshot Edited = Snapshot;
+	TestTrue(TEXT("The last physical slot can be edited"), Edited.SetSlotTurnMaskForEntry(0, 2, 0));
+	FZoneGraphStorage EditedStorage;
+	TestTrue(TEXT("Editing a sparse high slot validates"), FRoadNetworkRebuilder::TryRebuild(TArray<FZoneShapeSnapshot>{ Edited }, EditedStorage, Error));
+	FZoneShapeSnapshot IgnoredValues = Edited;
+	FSlotInfor& Gap = IgnoredValues.SlotTypes[0].LaneSlots[1];
+	Gap.AllowedTurns = 32;
+	Gap.Type = FZoneLaneSlotType::Custom;
+	Gap.bUseCustomDestination = false;
+	Gap.TangentScale = 4.0f;
+	Gap.TurnThresholdAngle = 90.0f;
+	Gap.EntryID = 2;
+	Gap.SlotIndex = 1;
+	FZoneGraphStorage IgnoredStorage;
+	TestTrue(TEXT("Unused values in an unconfigured slot validate"), FRoadNetworkRebuilder::TryRebuild(TArray<FZoneShapeSnapshot>{ IgnoredValues }, IgnoredStorage, Error));
+	TestTrue(TEXT("An unconfigured gap cannot change links, classifications, or geometry"),
+		FZoneGraphStorage::StaticStruct()->CompareScriptStruct(&EditedStorage, &IgnoredStorage, 0));
+	FZoneShapeSnapshot IgnoredCustom = IgnoredValues;
+	IgnoredCustom.SlotTypes[0].LaneSlots[1].bUseCustomDestination = true;
+	FZoneGraphStorage IgnoredCustomStorage;
+	TestTrue(TEXT("An unconfigured custom destination also validates"), FRoadNetworkRebuilder::TryRebuild(TArray<FZoneShapeSnapshot>{ IgnoredCustom }, IgnoredCustomStorage, Error));
+	TestTrue(TEXT("An unconfigured custom destination cannot change the graph"),
+		FZoneGraphStorage::StaticStruct()->CompareScriptStruct(&EditedStorage, &IgnoredCustomStorage, 0));
+	FZoneShapeSnapshot ExplicitAllTurns = Edited;
+	TestTrue(TEXT("The intermediate slot can be explicitly configured"), ExplicitAllTurns.SetSlotTurnMaskForEntry(0, 1, FSlotInfor::AllTurnMask));
+	FZoneGraphStorage ExplicitStorage;
+	FRoadNetworkRebuilder::Rebuild(TArray<FZoneShapeSnapshot>{ ExplicitAllTurns }, ExplicitStorage);
+	TestFalse(TEXT("All-turn filtering is not equivalent to legacy unconfigured routing"),
+		FZoneGraphStorage::StaticStruct()->CompareScriptStruct(&EditedStorage, &ExplicitStorage, 0));
+
+	FZoneShapeSnapshot Defaults;
+	TArray<uint8> Bytes;
+	FMemoryWriter MemoryWriter(Bytes, true);
+	FObjectAndNameAsStringProxyArchive Writer(MemoryWriter, false);
+	FZoneShapeSnapshot::StaticStruct()->SerializeItem(Writer, &IgnoredValues, &Defaults);
+	FZoneShapeSnapshot Reloaded;
+	FMemoryReader MemoryReader(Bytes, true);
+	FObjectAndNameAsStringProxyArchive Reader(MemoryReader, true);
+	Reader.SetCustomVersions(Writer.GetCustomVersions());
+	FZoneShapeSnapshot::StaticStruct()->SerializeItem(Reader, &Reloaded, &Defaults);
+	TestFalse(TEXT("An unconfigured gap survives serialization"), Reloaded.SlotTypes[0].LaneSlots[1].bIsConfigured);
+	TestTrue(TEXT("The explicitly edited slot survives serialization"), Reloaded.SlotTypes[0].LaneSlots[2].bIsConfigured);
+	FZoneGraphStorage ReloadedStorage;
+	TestTrue(TEXT("The reloaded sparse graph validates"), FRoadNetworkRebuilder::TryRebuild(TArray<FZoneShapeSnapshot>{ Reloaded }, ReloadedStorage, Error));
+	TestTrue(TEXT("The serialized graph retains its complete routing"),
+		FZoneGraphStorage::StaticStruct()->CompareScriptStruct(&EditedStorage, &ReloadedStorage, 0));
+
+	FZoneShapeSnapshot SparseEntries = Snapshot;
+	SparseEntries.SlotTypes.SetNum(2);
+	FZoneGraphStorage SparseEntryLegacy;
+	FRoadNetworkRebuilder::Rebuild(TArray<FZoneShapeSnapshot>{ SparseEntries }, SparseEntryLegacy);
+	FZoneGraphStorage SparseEntryValidated;
+	TestTrue(TEXT("Missing per-entry arrays preserve legacy behavior"), FRoadNetworkRebuilder::TryRebuild(TArray<FZoneShapeSnapshot>{ SparseEntries }, SparseEntryValidated, Error));
+	TestTrue(TEXT("Missing entry arrays produce the same complete graph"),
+		FZoneGraphStorage::StaticStruct()->CompareScriptStruct(&SparseEntryLegacy, &SparseEntryValidated, 0));
+	TestTrue(TEXT("A profile can be changed when its entry array is absent"), SparseEntries.SetLaneProfileForEntry(3, SparseEntries.LaneProfiles[3]));
+	TestTrue(TEXT("A missing entry and its final slot can be edited"), SparseEntries.SetSlotTurnMaskForEntry(3, 2, 1));
+	TestTrue(TEXT("A newly created intermediate entry remains empty"), SparseEntries.SlotTypes[2].LaneSlots.IsEmpty());
+	TestFalse(TEXT("The first newly created slot remains unconfigured"), SparseEntries.SlotTypes[3].LaneSlots[0].bIsConfigured);
+	TestFalse(TEXT("The second newly created slot remains unconfigured"), SparseEntries.SlotTypes[3].LaneSlots[1].bIsConfigured);
+	TestTrue(TEXT("Only the requested new slot is configured"), SparseEntries.SlotTypes[3].LaneSlots[2].bIsConfigured);
+
+	FZoneShapeSnapshot Expanded = Snapshot;
+	FZoneLaneProfile ExpandedProfile = Expanded.LaneProfiles[1];
+	const FZoneLaneDesc AdditionalLane = ExpandedProfile.Lanes[0];
+	ExpandedProfile.Lanes.Add(AdditionalLane);
+	TestTrue(TEXT("The profile can expose a previously inactive slot"), Expanded.SetLaneProfileForEntry(1, ExpandedProfile));
+	FZoneGraphStorage PreservedStorage = ValidatedStorage;
+	TestFalse(TEXT("An invalid extra mask is rejected once its lane becomes active"), FRoadNetworkRebuilder::TryRebuild(TArray<FZoneShapeSnapshot>{ Expanded }, PreservedStorage, Error));
+	TestTrue(TEXT("Rejected activation preserves the previous graph"),
+		FZoneGraphStorage::StaticStruct()->CompareScriptStruct(&ValidatedStorage, &PreservedStorage, 0));
+
+	IConsoleVariable* ConnectEvenly = IConsoleManager::Get().FindConsoleVariable(TEXT("ai.debug.zonegraph.generation.ConnectEvently"));
+	if (!TestNotNull(TEXT("The generation balancing option exists"), ConnectEvenly))
+	{
+		return false;
+	}
+	const int32 PreviousConnectEvenly = ConnectEvenly->GetInt();
+	ON_SCOPE_EXIT { ConnectEvenly->Set(PreviousConnectEvenly, ECVF_SetByCode); };
+	ConnectEvenly->Set(0, ECVF_SetByCode);
+	FZoneGraphStorage BeforeIndependentEdit;
+	FZoneGraphStorage AfterIndependentEdit;
+	FRoadNetworkRebuilder::Rebuild(TArray<FZoneShapeSnapshot>{ Snapshot }, BeforeIndependentEdit);
+	FRoadNetworkRebuilder::Rebuild(TArray<FZoneShapeSnapshot>{ Edited }, AfterIndependentEdit);
+	TArray<const FZoneLaneData*> BeforeGapLanes;
+	TArray<const FZoneLaneData*> AfterGapLanes;
+	for (const FZoneLaneData& Lane : BeforeIndependentEdit.Lanes)
+	{
+		if (Lane.StartEntryId == 0 && Lane.SourceSlotIndex == 1) BeforeGapLanes.Add(&Lane);
+	}
+	for (const FZoneLaneData& Lane : AfterIndependentEdit.Lanes)
+	{
+		if (Lane.StartEntryId == 0 && Lane.SourceSlotIndex == 1) AfterGapLanes.Add(&Lane);
+	}
+	TestTrue(TEXT("The unconfigured lane has connections"), !BeforeGapLanes.IsEmpty());
+	if (TestEqual(TEXT("Independent edits preserve the unconfigured lane connection count"), BeforeGapLanes.Num(), AfterGapLanes.Num()))
+	{
+		for (int32 LaneIndex = 0; LaneIndex < BeforeGapLanes.Num(); ++LaneIndex)
+		{
+			const FZoneLaneData& Before = *BeforeGapLanes[LaneIndex];
+			const FZoneLaneData& After = *AfterGapLanes[LaneIndex];
+			TestEqual(TEXT("The destination entry is unchanged"), Before.EndEntryId, After.EndEntryId);
+			TestTrue(TEXT("The legacy turn classification is unchanged"), Before.TurnType == After.TurnType);
+			TestTrue(TEXT("The lane tags are unchanged"), Before.Tags == After.Tags);
+			if (TestEqual(TEXT("The lane point count is unchanged"), Before.GetNumPoints(), After.GetNumPoints()))
+			{
+				for (int32 PointIndex = 0; PointIndex < Before.GetNumPoints(); ++PointIndex)
+				{
+					TestTrue(TEXT("Lane geometry is unchanged"), BeforeIndependentEdit.LanePoints[Before.PointsBegin + PointIndex].Equals(AfterIndependentEdit.LanePoints[After.PointsBegin + PointIndex]));
+				}
+			}
+		}
+	}
 	return true;
 }
 
@@ -246,4 +794,321 @@ bool FRoadNetworkRebuilderConstraintDrivesResultTest::RunTest(const FString& Par
 	return true;
 }
 
-#endif // WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkRightTurnPerExitTest,
+	"ZoneGraph.RoadNetworkRebuilder.RightTurnUsesLocalDestinationSlot",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkRightTurnPerExitTest::RunTest(const FString& Parameters)
+{
+	FZoneShapeSnapshot Snapshot = ZoneGraphRoadNetworkRebuilderTest::MakeRingIntersection(5, 10000.0f, FZoneLaneSlotType::RightTurn);
+	for (int32 PointIndex = 0; PointIndex < Snapshot.Points.Num(); ++PointIndex)
+	{
+		const FZoneLaneDesc ExtraLane = Snapshot.LaneProfiles[PointIndex].Lanes[1];
+		Snapshot.LaneProfiles[PointIndex].Lanes.Add(ExtraLane);
+		Snapshot.Points[PointIndex].TangentLength = Snapshot.LaneProfiles[PointIndex].GetLanesTotalWidth() * 0.5f;
+		Snapshot.SlotTypes[PointIndex].LaneSlots[0].TurnThresholdAngle = 10.0f;
+	}
+
+	TArray<FZoneShapeSnapshot> Snapshots;
+	Snapshots.Add(Snapshot);
+	FZoneGraphStorage Storage;
+	FRoadNetworkRebuilder::Rebuild(Snapshots, Storage);
+
+	int32 RightExitThreeCount = 0;
+	int32 RightExitFourCount = 0;
+	for (const FZoneLaneData& Lane : Storage.Lanes)
+	{
+		if (Lane.StartEntryId == 0 && Lane.TurnType == FZoneLaneSlotType::RightTurn)
+		{
+			RightExitThreeCount += Lane.EndEntryId == 3 ? 1 : 0;
+			RightExitFourCount += Lane.EndEntryId == 4 ? 1 : 0;
+		}
+	}
+	TestEqual(TEXT("The first right-side exit keeps one destination slot"), RightExitFourCount, 1);
+	TestEqual(TEXT("The second right-side exit keeps one destination slot"), RightExitThreeCount, 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkTurnPresetsTest,
+	"ZoneGraph.RoadNetworkRebuilder.StraightLeftRightAndRoundPresets",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkTurnPresetsTest::RunTest(const FString& Parameters)
+{
+	FZoneShapeSnapshot Snapshot = ZoneGraphRoadNetworkRebuilderTest::MakeRingIntersection(4, 10000.0f, FZoneLaneSlotType::StrLeftRight);
+	for (int32 PointIndex = 0; PointIndex < Snapshot.Points.Num(); ++PointIndex)
+	{
+		Snapshot.Points[PointIndex].TangentLength = Snapshot.LaneProfiles[PointIndex].GetLanesTotalWidth() * 0.5f;
+	}
+
+	auto CheckPreset = [this, &Snapshot](const FZoneLaneSlotType Preset, const bool bExpectUTurn)
+	{
+		Snapshot.SlotTypes[0].LaneSlots[0].SetPresetType(Preset);
+		FZoneGraphStorage Storage;
+		FRoadNetworkRebuilder::Rebuild(TArray<FZoneShapeSnapshot>{ Snapshot }, Storage);
+		TSet<FZoneLaneSlotType> TurnTypes;
+		bool bHasUTurn = false;
+		for (const FZoneLaneData& Lane : Storage.Lanes)
+		{
+			if (Lane.StartEntryId == 0)
+			{
+				TurnTypes.Add(Lane.TurnType);
+				bHasUTurn |= Lane.EndEntryId == Lane.StartEntryId;
+			}
+		}
+		TestTrue(TEXT("Straight remains allowed"), TurnTypes.Contains(FZoneLaneSlotType::Straight));
+		TestTrue(TEXT("Left remains allowed"), TurnTypes.Contains(FZoneLaneSlotType::LeftTurn));
+		TestTrue(TEXT("Right remains allowed"), TurnTypes.Contains(FZoneLaneSlotType::RightTurn));
+		TestEqual(TEXT("Only the Round preset allows a U-turn"), bHasUTurn, bExpectUTurn);
+		TestEqual(TEXT("The U-turn result is classified separately"), TurnTypes.Contains(FZoneLaneSlotType::TurnAround), bExpectUTurn);
+	};
+	CheckPreset(FZoneLaneSlotType::StrLeftRight, false);
+	CheckPreset(FZoneLaneSlotType::StrLeftRightRound, true);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkTurnMaskCombinationsTest,
+	"ZoneGraph.RoadNetworkRebuilder.AllTurnMaskCombinations",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkTurnMaskCombinationsTest::RunTest(const FString& Parameters)
+{
+	FZoneShapeSnapshot Snapshot = ZoneGraphRoadNetworkRebuilderTest::MakeRingIntersection(4, 10000.0f, FZoneLaneSlotType::StrLeftRightRound);
+	for (int32 PointIndex = 0; PointIndex < Snapshot.Points.Num(); ++PointIndex)
+	{
+		Snapshot.Points[PointIndex].TangentLength = Snapshot.LaneProfiles[PointIndex].GetLanesTotalWidth() * 0.5f;
+	}
+
+	for (int32 TurnMask = 0; TurnMask <= FSlotInfor::AllTurnMask; ++TurnMask)
+	{
+		TestTrue(TEXT("A four-bit mask is accepted"), Snapshot.SetSlotTurnMaskForEntry(0, 0, TurnMask));
+		FZoneGraphStorage Storage;
+		FRoadNetworkRebuilder::Rebuild(TArray<FZoneShapeSnapshot>{ Snapshot }, Storage);
+		int32 ObservedMask = 0;
+		for (const FZoneLaneData& Lane : Storage.Lanes)
+		{
+			if (Lane.StartEntryId != 0)
+			{
+				continue;
+			}
+			int32 TurnFlag = 0;
+			switch (Lane.TurnType)
+			{
+			case FZoneLaneSlotType::Straight: TurnFlag = static_cast<int32>(EZoneLaneTurnFlags::Straight); break;
+			case FZoneLaneSlotType::LeftTurn: TurnFlag = static_cast<int32>(EZoneLaneTurnFlags::LeftTurn); break;
+			case FZoneLaneSlotType::RightTurn: TurnFlag = static_cast<int32>(EZoneLaneTurnFlags::RightTurn); break;
+			case FZoneLaneSlotType::TurnAround: TurnFlag = static_cast<int32>(EZoneLaneTurnFlags::TurnAround); break;
+			default: AddError(TEXT("Generated lane has a non-geometric turn type")); break;
+			}
+			TestEqual(TEXT("Same-entry connections are U-turns"), Lane.StartEntryId == Lane.EndEntryId, Lane.TurnType == FZoneLaneSlotType::TurnAround);
+			ObservedMask |= TurnFlag;
+		}
+		TestEqual(FString::Printf(TEXT("Mask %d produces exactly its enabled movements"), TurnMask), ObservedMask, TurnMask);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkLegacyTurnMaskSerializationTest,
+	"ZoneGraph.RoadNetworkRebuilder.TurnMaskSerializationAndLegacyMigration",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkLegacyTurnMaskSerializationTest::RunTest(const FString& Parameters)
+{
+	FZoneShapeSnapshot Saved = ZoneGraphRoadNetworkRebuilderTest::MakeRingIntersection(4, 10000.0f, FZoneLaneSlotType::Straight);
+	for (int32 PointIndex = 0; PointIndex < Saved.Points.Num(); ++PointIndex)
+	{
+		Saved.Points[PointIndex].TangentLength = Saved.LaneProfiles[PointIndex].GetLanesTotalWidth() * 0.5f;
+	}
+	Saved.SlotTypes[0].LaneSlots[0].Type = FZoneLaneSlotType::StrLeftRight;
+	Saved.SlotTypes[1].LaneSlots[0].Type = FZoneLaneSlotType::LeftTurnAround;
+	Saved.SlotTypes[2].LaneSlots[0].Type = FZoneLaneSlotType::Custom;
+	Saved.SlotTypes[2].LaneSlots[0].EntryID = 3;
+	Saved.SlotTypes[2].LaneSlots[0].SlotIndex = 2;
+	FZoneShapeSnapshot Defaults;
+	TArray<uint8> LegacyBytes;
+	FMemoryWriter LegacyMemoryWriter(LegacyBytes, true);
+	FObjectAndNameAsStringProxyArchive LegacyWriter(LegacyMemoryWriter, false);
+	FZoneShapeSnapshot::StaticStruct()->SerializeItem(LegacyWriter, &Saved, &Defaults);
+
+	FZoneShapeSnapshot LoadedLegacy;
+	FMemoryReader LegacyMemoryReader(LegacyBytes, true);
+	FObjectAndNameAsStringProxyArchive LegacyReader(LegacyMemoryReader, true);
+	LegacyReader.SetCustomVersions(FCustomVersionContainer());
+	FZoneShapeSnapshot::StaticStruct()->SerializeItem(LegacyReader, &LoadedLegacy, &Defaults);
+	if (!TestEqual(TEXT("Legacy snapshot has four slot arrays"), LoadedLegacy.SlotTypes.Num(), 4))
+	{
+		return false;
+	}
+	const FSlotInfor& LegacyAllTurns = LoadedLegacy.SlotTypes[0].LaneSlots[0];
+	TestTrue(TEXT("Legacy serialized slots default to configured"), LegacyAllTurns.bIsConfigured);
+	TestEqual(TEXT("Old StrLeftRight retains all four turns"), LegacyAllTurns.AllowedTurns, FSlotInfor::AllTurnMask);
+	TestTrue(TEXT("Old StrLeftRight migrates to the Round preset"), LegacyAllTurns.GetPresetType() == FZoneLaneSlotType::StrLeftRightRound);
+	TestEqual(TEXT("Old LeftTurnAround migrates to the two flags"), LoadedLegacy.SlotTypes[1].LaneSlots[0].AllowedTurns, 10);
+	const FSlotInfor& LegacyCustom = LoadedLegacy.SlotTypes[2].LaneSlots[0];
+	TestTrue(TEXT("Old Custom keeps its separate destination mode"), LegacyCustom.bUseCustomDestination);
+	TestEqual(TEXT("Old Custom entry is preserved"), LegacyCustom.EntryID, 3);
+	TestEqual(TEXT("Old Custom slot is preserved"), LegacyCustom.SlotIndex, 2);
+	FZoneGraphStorage LegacyStorage;
+	FRoadNetworkRebuilder::Rebuild(TArray<FZoneShapeSnapshot>{ LoadedLegacy }, LegacyStorage);
+	TestTrue(TEXT("A migrated legacy entry still generates a U-turn"), LegacyStorage.Lanes.ContainsByPredicate([](const FZoneLaneData& Lane)
+	{
+		return Lane.StartEntryId == 0 && Lane.EndEntryId == 0 && Lane.TurnType == FZoneLaneSlotType::TurnAround;
+	}));
+
+	FZoneShapeSnapshot NewSaved = Saved;
+	NewSaved.SlotTypes[0].LaneSlots[0].SetPresetType(FZoneLaneSlotType::StrLeftRight);
+	NewSaved.SlotTypes[1].LaneSlots[0].SetAllowedTurns(9);
+	NewSaved.SlotTypes[2].LaneSlots[0].SetAllowedTurns(0);
+	TArray<uint8> NewBytes;
+	FMemoryWriter NewMemoryWriter(NewBytes, true);
+	FObjectAndNameAsStringProxyArchive NewWriter(NewMemoryWriter, false);
+	FZoneShapeSnapshot::StaticStruct()->SerializeItem(NewWriter, &NewSaved, &Defaults);
+
+	FZoneShapeSnapshot NewLoaded;
+	FMemoryReader NewMemoryReader(NewBytes, true);
+	FObjectAndNameAsStringProxyArchive NewReader(NewMemoryReader, true);
+	NewReader.SetCustomVersions(NewWriter.GetCustomVersions());
+	FZoneShapeSnapshot::StaticStruct()->SerializeItem(NewReader, &NewLoaded, &Defaults);
+	if (!TestEqual(TEXT("New snapshot has four slot arrays"), NewLoaded.SlotTypes.Num(), 4))
+	{
+		return false;
+	}
+	TestEqual(TEXT("New StrLeftRight excludes U-turns after reload"), NewLoaded.SlotTypes[0].LaneSlots[0].AllowedTurns, 7);
+	TestEqual(TEXT("Arbitrary masks survive reload"), NewLoaded.SlotTypes[1].LaneSlots[0].AllowedTurns, 9);
+	TestEqual(TEXT("An empty mask survives reload"), NewLoaded.SlotTypes[2].LaneSlots[0].AllowedTurns, 0);
+	TestFalse(TEXT("Mask editing exits Custom mode"), NewLoaded.SlotTypes[2].LaneSlots[0].bUseCustomDestination);
+	FZoneGraphStorage NewStorage;
+	FRoadNetworkRebuilder::Rebuild(TArray<FZoneShapeSnapshot>{ NewLoaded }, NewStorage);
+	TestFalse(TEXT("The new StrLeftRight preset does not generate a U-turn"), NewStorage.Lanes.ContainsByPredicate([](const FZoneLaneData& Lane)
+	{
+		return Lane.StartEntryId == 0 && Lane.EndEntryId == 0;
+	}));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkTurnMaskRoutingRestrictionsTest,
+	"ZoneGraph.RoadNetworkRebuilder.TurnMasksApplyToRoutingRestrictions",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkTurnMaskRoutingRestrictionsTest::RunTest(const FString& Parameters)
+{
+	const EZoneShapeLaneConnectionRestrictions Restrictions[] = {
+		EZoneShapeLaneConnectionRestrictions::OneLanePerDestination,
+		EZoneShapeLaneConnectionRestrictions::MergeLanesToOneDestinationLane,
+	};
+	for (const EZoneShapeLaneConnectionRestrictions Restriction : Restrictions)
+	{
+		FZoneShapeSnapshot Snapshot = ZoneGraphRoadNetworkRebuilderTest::MakeRingIntersection(4, 10000.0f, FZoneLaneSlotType::StrLeftRightRound);
+		for (int32 PointIndex = 0; PointIndex < Snapshot.Points.Num(); ++PointIndex)
+		{
+			Snapshot.Points[PointIndex].TangentLength = Snapshot.LaneProfiles[PointIndex].GetLanesTotalWidth() * 0.5f;
+		}
+		Snapshot.Points[0].SetLaneConnectionRestrictions(Restriction);
+		for (const int32 TurnMask : { 0, static_cast<int32>(EZoneLaneTurnFlags::LeftTurn) })
+		{
+			Snapshot.SetSlotTurnMaskForEntry(0, 0, TurnMask);
+			FZoneGraphStorage Storage;
+			FRoadNetworkRebuilder::Rebuild(TArray<FZoneShapeSnapshot>{ Snapshot }, Storage);
+			int32 EntryLaneCount = 0;
+			for (const FZoneLaneData& Lane : Storage.Lanes)
+			{
+				if (Lane.StartEntryId == 0)
+				{
+					++EntryLaneCount;
+					TestTrue(TEXT("Routing restriction preserves the allowed turn"), Lane.TurnType == FZoneLaneSlotType::LeftTurn);
+				}
+			}
+			TestEqual(TEXT("A disabled entry never gets a routing fallback"), EntryLaneCount == 0, TurnMask == 0);
+		}
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkTurnMaskFillDestinationTest,
+	"ZoneGraph.RoadNetworkRebuilder.FillEmptyDestinationRespectsTurnMaskAndCustom",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkTurnMaskFillDestinationTest::RunTest(const FString& Parameters)
+{
+	IConsoleVariable* FillEmpty = IConsoleManager::Get().FindConsoleVariable(TEXT("ai.debug.zonegraph.generation.FillEmptyDestination"));
+	if (!TestNotNull(TEXT("The generation option exists"), FillEmpty))
+	{
+		return false;
+	}
+	const int32 PreviousFillEmpty = FillEmpty->GetInt();
+	FillEmpty->Set(1, ECVF_SetByCode);
+
+	FZoneShapeSnapshot Snapshot = ZoneGraphRoadNetworkRebuilderTest::MakeRingIntersection(4, 10000.0f, FZoneLaneSlotType::StrLeftRightRound);
+	for (int32 PointIndex = 0; PointIndex < Snapshot.Points.Num(); ++PointIndex)
+	{
+		const FZoneLaneDesc ExtraLane = Snapshot.LaneProfiles[PointIndex].Lanes[1];
+		Snapshot.LaneProfiles[PointIndex].Lanes.Add(ExtraLane);
+		Snapshot.Points[PointIndex].TangentLength = Snapshot.LaneProfiles[PointIndex].GetLanesTotalWidth() * 0.5f;
+	}
+	Snapshot.SetSlotTypeForEntry(0, 0, FZoneLaneSlotType::RightTurn);
+	FZoneGraphStorage RightStorage;
+	FRoadNetworkRebuilder::Rebuild(TArray<FZoneShapeSnapshot>{ Snapshot }, RightStorage);
+	int32 RightCount = 0;
+	for (const FZoneLaneData& Lane : RightStorage.Lanes)
+	{
+		if (Lane.StartEntryId == 0)
+		{
+			++RightCount;
+			TestTrue(TEXT("Filling cannot add a disallowed or misclassified turn"), Lane.TurnType == FZoneLaneSlotType::RightTurn);
+		}
+	}
+	TestEqual(TEXT("Only the permitted destination slot is used for right turns"), RightCount, 1);
+
+	FSlotInfor& CustomSlot = Snapshot.SlotTypes[0].LaneSlots[0];
+	CustomSlot.SetPresetType(FZoneLaneSlotType::Custom);
+	CustomSlot.EntryID = 1;
+	CustomSlot.SlotIndex = 0;
+	FZoneGraphStorage CustomStorage;
+	FRoadNetworkRebuilder::Rebuild(TArray<FZoneShapeSnapshot>{ Snapshot }, CustomStorage);
+	int32 CustomCount = 0;
+	for (const FZoneLaneData& Lane : CustomStorage.Lanes)
+	{
+		if (Lane.StartEntryId == 0)
+		{
+			++CustomCount;
+			TestEqual(TEXT("Custom destination entry is retained"), static_cast<int32>(Lane.EndEntryId), 1);
+			TestTrue(TEXT("Custom result remains distinct"), Lane.TurnType == FZoneLaneSlotType::Custom);
+		}
+	}
+	TestEqual(TEXT("Custom does not expand to another destination slot"), CustomCount, 1);
+	FillEmpty->Set(PreviousFillEmpty, ECVF_SetByCode);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadNetworkTurnMaskValidationAndHashTest,
+	"ZoneGraph.RoadNetworkRebuilder.InvalidTurnMaskAndShapeHash",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadNetworkTurnMaskValidationAndHashTest::RunTest(const FString& Parameters)
+{
+	FZoneShapeSnapshot Snapshot = ZoneGraphRoadNetworkRebuilderTest::MakeRingIntersection(4, 10000.0f, FZoneLaneSlotType::Straight);
+	Snapshot.ZoneIndex = 0;
+	for (int32 PointIndex = 0; PointIndex < Snapshot.Points.Num(); ++PointIndex)
+	{
+		Snapshot.Points[PointIndex].TangentLength = Snapshot.LaneProfiles[PointIndex].GetLanesTotalWidth() * 0.5f;
+	}
+	Snapshot.AdjustedPoints = Snapshot.Points;
+	Snapshot.SlotTypes[0].LaneSlots[0].AllowedTurns = 16;
+	FZoneGraphStorage Storage;
+	FString Error;
+	TestFalse(TEXT("Publication rejects unknown mask bits"), FRoadNetworkRebuilder::TryRebuild(TArray<FZoneShapeSnapshot>{ Snapshot }, Storage, Error));
+	TestTrue(TEXT("The rejection identifies the mask"), Error.Contains(TEXT("turn mask")));
+
+	UZoneShapeComponent* Shape = NewObject<UZoneShapeComponent>();
+	Shape->SlotTypes.AddDefaulted();
+	Shape->SlotTypes[0].LaneSlots.AddDefaulted();
+	const uint32 BeforeHash = Shape->GetShapeHash();
+	Shape->SlotTypes[0].LaneSlots[0].AllowedTurns = 9;
+	TestNotEqual(TEXT("Editing a turn mask changes the shape hash"), Shape->GetShapeHash(), BeforeHash);
+	const uint32 ConfiguredHash = Shape->GetShapeHash();
+	Shape->SlotTypes[0].LaneSlots[0].bIsConfigured = false;
+	TestNotEqual(TEXT("Changing whether a slot is configured changes the shape hash"), Shape->GetShapeHash(), ConfiguredHash);
+	return true;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
