@@ -8,6 +8,7 @@
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 
+#include "RoadChannelizationSplitter.h"
 #include "RoadNetworkRebuilder.h"
 #include "ZoneGraphBuilder.h"
 #include "ZoneGraphSettings.h"
@@ -1108,6 +1109,541 @@ bool FRoadNetworkTurnMaskValidationAndHashTest::RunTest(const FString& Parameter
 	const uint32 ConfiguredHash = Shape->GetShapeHash();
 	Shape->SlotTypes[0].LaneSlots[0].bIsConfigured = false;
 	TestNotEqual(TEXT("Changing whether a slot is configured changes the shape hash"), Shape->GetShapeHash(), ConfiguredHash);
+	return true;
+}
+
+namespace
+{
+	FZoneLaneProfile MakeTestLaneProfile(const int32 ForwardCount, const int32 BackwardCount, const float WidthCm = 350.0f, const FZoneGraphTagMask Tags = FZoneGraphTagMask(1))
+	{
+		FZoneLaneProfile Profile;
+		for (int32 i = 0; i < ForwardCount; ++i)
+		{
+			FZoneLaneDesc Lane;
+			Lane.Width = WidthCm;
+			Lane.Direction = EZoneLaneDirection::Forward;
+			Lane.Tags = Tags;
+			Profile.Lanes.Add(Lane);
+		}
+		for (int32 i = 0; i < BackwardCount; ++i)
+		{
+			FZoneLaneDesc Lane;
+			Lane.Width = WidthCm;
+			Lane.Direction = EZoneLaneDirection::Backward;
+			Lane.Tags = Tags;
+			Profile.Lanes.Add(Lane);
+		}
+		return Profile;
+	}
+
+	FZoneShapeSnapshot MakeOrthoIntersectionAt(const FVector& Center, const float Radius, const FZoneLaneProfile& EdgeProfile, const int32 ZoneIndex)
+	{
+		FZoneShapeSnapshot Snapshot;
+		Snapshot.ShapeType = FZoneShapeType::Polygon;
+		Snapshot.PolygonRoutingType = EZoneShapePolygonRoutingType::Arcs;
+		Snapshot.ZoneIndex = ZoneIndex;
+
+		const FVector Offsets[4] = {
+			FVector(Radius, 0.0f, 0.0f),   // 0: East
+			FVector(0.0f, Radius, 0.0f),   // 1: South
+			FVector(-Radius, 0.0f, 0.0f),  // 2: West
+			FVector(0.0f, -Radius, 0.0f)   // 3: North
+		};
+
+		const float HalfWidth = EdgeProfile.GetLanesTotalWidth() * 0.5f;
+		int32 ForwardCount = 0;
+		for (const FZoneLaneDesc& Lane : EdgeProfile.Lanes)
+		{
+			if (Lane.Direction == EZoneLaneDirection::Forward)
+			{
+				++ForwardCount;
+			}
+		}
+
+		for (int32 i = 0; i < 4; ++i)
+		{
+			FZoneShapePoint Pt(Center + Offsets[i]);
+			Pt.Type = FZoneShapePointType::LaneProfile;
+			Pt.SetRotationFromForwardAndUp(-Offsets[i].GetSafeNormal(), FVector::UpVector);
+			Pt.TangentLength = HalfWidth;
+			Snapshot.Points.Add(Pt);
+			Snapshot.LaneProfiles.Add(EdgeProfile);
+
+			FZoneLaneSlotTypesArray Slots;
+			for (int32 s = 0; s < ForwardCount; ++s)
+			{
+				FSlotInfor Slot;
+				Slot.SetPresetType(FZoneLaneSlotType::StrLeftRight);
+				Slot.TangentScale = 1.0f;
+				Slot.TurnThresholdAngle = 25.0f;
+				Slots.LaneSlots.Add(Slot);
+			}
+			Snapshot.SlotTypes.Add(MoveTemp(Slots));
+		}
+
+		Snapshot.AdjustedPoints = Snapshot.Points;
+		return Snapshot;
+	}
+
+	TSet<int32> CollectReachableLanes(const FZoneGraphStorage& Storage, const TArray<int32>& StartLanes)
+	{
+		TSet<int32> Visited;
+		TArray<int32> Queue = StartLanes;
+		for (const int32 Start : StartLanes)
+		{
+			Visited.Add(Start);
+		}
+		for (int32 Head = 0; Head < Queue.Num(); ++Head)
+		{
+			const int32 Cur = Queue[Head];
+			if (!Storage.Lanes.IsValidIndex(Cur))
+			{
+				continue;
+			}
+			const FZoneLaneData& Lane = Storage.Lanes[Cur];
+			for (int32 LinkIdx = Lane.LinksBegin; LinkIdx < Lane.LinksEnd; ++LinkIdx)
+			{
+				const FZoneLaneLinkData& Link = Storage.LaneLinks[LinkIdx];
+				if (Link.Type == EZoneLaneLinkType::Outgoing && !Visited.Contains(Link.DestLaneIndex))
+				{
+					Visited.Add(Link.DestLaneIndex);
+					Queue.Add(Link.DestLaneIndex);
+				}
+			}
+		}
+		return Visited;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadChannelizationCompatFilterTest,
+	"ZoneGraph.RoadNetworkRebuilder.ChannelizationCompatibilityFilter",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadChannelizationCompatFilterTest::RunTest(const FString& Parameters)
+{
+	const FZoneLaneProfile Fixed2In2Out = MakeTestLaneProfile(2, 2, 350.0f);
+	const FZoneLaneProfile Cand3In1Out = MakeTestLaneProfile(3, 1, 350.0f);
+	const FZoneLaneProfile Cand1In3Out = MakeTestLaneProfile(1, 3, 350.0f);
+	const FZoneLaneProfile Cand4In0Out = MakeTestLaneProfile(4, 0, 350.0f);
+	const FZoneLaneProfile Cand0In4Out = MakeTestLaneProfile(0, 4, 350.0f);
+	const FZoneLaneProfile Cand3In3Out = MakeTestLaneProfile(3, 3, 350.0f);
+	const FZoneLaneProfile CandWrongTag = MakeTestLaneProfile(3, 1, 350.0f, FZoneGraphTagMask(1 << 10));
+
+	FString Reason;
+	TestTrue(TEXT("同总宽 2进2出 允许切换为 3进1出"),
+		FRoadChannelizationSplitter::IsProfileCompatibleWithFixedRoad(Fixed2In2Out, Cand3In1Out, 1.0f, &Reason));
+	TestTrue(TEXT("同总宽 2进2出 允许切换为 1进3出"),
+		FRoadChannelizationSplitter::IsProfileCompatibleWithFixedRoad(Fixed2In2Out, Cand1In3Out, 1.0f, &Reason));
+	TestTrue(TEXT("同总宽 2进2出 允许保持 2进2出"),
+		FRoadChannelizationSplitter::IsProfileCompatibleWithFixedRoad(Fixed2In2Out, Fixed2In2Out, 1.0f, &Reason));
+
+	TestFalse(TEXT("双向红框禁止切换为 4进0出 纯单行道"),
+		FRoadChannelizationSplitter::IsProfileCompatibleWithFixedRoad(Fixed2In2Out, Cand4In0Out, 1.0f, &Reason));
+	TestTrue(TEXT("拒绝纯单行道返回非空原因"), !Reason.IsEmpty());
+
+	TestFalse(TEXT("双向红框禁止切换为 0进4出 纯单行道"),
+		FRoadChannelizationSplitter::IsProfileCompatibleWithFixedRoad(Fixed2In2Out, Cand0In4Out, 1.0f, &Reason));
+	TestFalse(TEXT("总宽不一致禁止切换为 3进3出"),
+		FRoadChannelizationSplitter::IsProfileCompatibleWithFixedRoad(Fixed2In2Out, Cand3In3Out, 1.0f, &Reason));
+	TestFalse(TEXT("Tag 无交集禁止切换"),
+		FRoadChannelizationSplitter::IsProfileCompatibleWithFixedRoad(Fixed2In2Out, CandWrongTag, 1.0f, &Reason));
+
+	// 同总宽 22.00m 但不同总车道数（6 车道 3↑+3↓ vs 4 车道 2↑+2↓ 550）必须互斥拒绝
+	FZoneLaneProfile Fixed6Lane22m;
+	for (int32 i = 0; i < 6; ++i)
+	{
+		FZoneLaneDesc D;
+		D.Width = (i == 0 || i == 5) ? 400.0f : 350.0f;
+		D.Direction = (i < 3) ? EZoneLaneDirection::Forward : EZoneLaneDirection::Backward;
+		Fixed6Lane22m.Lanes.Add(D);
+	}
+	const FZoneLaneProfile Cand4Lane550 = MakeTestLaneProfile(2, 2, 550.0f);
+	TestFalse(TEXT("同总宽 22m 但总车道数不同的 2↑+2↓ 550 不得混入 6 车道选项"),
+		FRoadChannelizationSplitter::IsProfileCompatibleWithFixedRoad(Fixed6Lane22m, Cand4Lane550, 1.0f, &Reason));
+	TestTrue(TEXT("车道数不一致返回明确原因"), Reason.Contains(TEXT("lane count")));
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadChannelizationSingleEndTest,
+	"ZoneGraph.RoadNetworkRebuilder.ChannelizationSingleEndSplitAndRebuild",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadChannelizationSingleEndTest::RunTest(const FString& Parameters)
+{
+	const FZoneLaneProfile Profile2In2Out = MakeTestLaneProfile(2, 2, 350.0f);
+	const FZoneLaneProfile Profile3In1Out = MakeTestLaneProfile(3, 1, 350.0f);
+
+	for (const bool bSplineEndConnectsIntersection : { true, false })
+	{
+		TArray<FZoneShapeSnapshot> BaseSnapshots;
+		BaseSnapshots.Add(MakeOrthoIntersectionAt(FVector::ZeroVector, 1000.0f, Profile2In2Out, 0));
+
+		FZoneShapeSnapshot Road;
+		Road.ShapeType = FZoneShapeType::Spline;
+		Road.ZoneIndex = 1;
+		Road.LaneProfiles.Add(Profile2In2Out);
+		const FVector PtEastEdge(1000.0f, 0.0f, 0.0f);
+		const FVector PtFarEnd(5000.0f, 0.0f, 0.0f);
+		FZoneShapePoint P0(bSplineEndConnectsIntersection ? PtFarEnd : PtEastEdge);
+		FZoneShapePoint P1(bSplineEndConnectsIntersection ? PtEastEdge : PtFarEnd);
+		P0.Type = FZoneShapePointType::Sharp;
+		P1.Type = FZoneShapePointType::Sharp;
+		const FVector SplineDir = (P1.Position - P0.Position).GetSafeNormal();
+		P0.SetRotationFromForwardAndUp(SplineDir, FVector::UpVector);
+		P1.SetRotationFromForwardAndUp(SplineDir, FVector::UpVector);
+		Road.Points = { P0, P1 };
+		Road.AdjustedPoints = Road.Points;
+		BaseSnapshots.Add(MoveTemp(Road));
+
+		TArray<FZoneLaneProfile> Filtered;
+		TestTrue(TEXT("查询东边可用蓝框配比"),
+			FRoadChannelizationSplitter::QueryAvailableChannelizationProfiles(
+				BaseSnapshots, 0, 0,
+				TArray<FZoneLaneProfile>{ Profile2In2Out, Profile3In1Out, MakeTestLaneProfile(4, 0, 350.0f) },
+				Filtered));
+		TestEqual(TEXT("可用配比应过滤掉纯单行道只剩 2 项"), Filtered.Num(), 2);
+
+		FRoadEdgeChannelizationOverride Override;
+		Override.IntersectionZoneIndex = 0;
+		Override.EntryId = 0;
+		Override.TargetEffectiveProfile = Profile3In1Out;
+
+		TArray<FZoneShapeSnapshot> Compiled;
+		FString Error;
+		TestTrue(TEXT("编译单端 2进2出 -> 3进1出 渠化快照"),
+			FRoadChannelizationSplitter::CompileSnapshotsWithChannelization(
+				BaseSnapshots, TArray<FRoadEdgeChannelizationOverride>{ Override }, Compiled, Error));
+		TestTrue(FString::Printf(TEXT("编译不应报错: %s"), *Error), Error.IsEmpty());
+		TestEqual(TEXT("单端拆分后快照数应为 4（路口+红框+过渡+蓝框）"), Compiled.Num(), 4);
+		TestEqual(TEXT("原有路口 ZoneIndex 保持为 0"), Compiled[0].ZoneIndex, 0);
+		TestEqual(TEXT("原有红框路段 ZoneIndex 保持为 1"), Compiled[1].ZoneIndex, 1);
+		TestTrue(TEXT("第 3 个快照为 2 点过渡 Polygon"), Compiled[2].IsTransitionPolygon());
+		TestTrue(TEXT("第 4 个快照为蓝框 Spline"), Compiled[3].ShapeType == FZoneShapeType::Spline);
+
+		FZoneGraphStorage Storage;
+		TestTrue(FString::Printf(TEXT("TryRebuild 校验与重建通过（EndConn=%d）"), bSplineEndConnectsIntersection ? 1 : 0),
+			FRoadNetworkRebuilder::TryRebuild(Compiled, Storage, Error));
+		TestTrue(FString::Printf(TEXT("TryRebuild 不应报错: %s"), *Error), Error.IsEmpty());
+		TestEqual(TEXT("重建后 Zone 总数为 4"), Storage.Zones.Num(), 4);
+		ZoneGraphRoadNetworkRebuilderTest::CheckStorageConsistency(*this, Storage);
+
+		// 过渡段应产出 2->3（3条） + 1->2（2条） = 5 条连接车道
+		const FZoneData& TransZone = Storage.Zones[2];
+		TestEqual(TEXT("过渡 Polygon 应生成 5 条连接车道（3进+2出）"), TransZone.GetLaneCount(), 5);
+
+		// 蓝框 Spline 应有 4 条车道（3进+1出）
+		const FZoneData& BlueZone = Storage.Zones[3];
+		TestEqual(TEXT("蓝框段应有 4 条车道"), BlueZone.GetLaneCount(), 4);
+
+		// 找出红框进向车道与蓝框全部车道，验证全连通
+		TArray<int32> RedIncomingLanes;
+		TArray<int32> BlueIncomingLanes;
+		TArray<int32> BlueOutgoingLanes;
+		TArray<int32> RedOutgoingLanes;
+
+		const FZoneData& RedZone = Storage.Zones[1];
+		for (int32 LaneIdx = RedZone.LanesBegin; LaneIdx < RedZone.LanesEnd; ++LaneIdx)
+		{
+			const FZoneLaneData& Lane = Storage.Lanes[LaneIdx];
+			const bool bTowardsIntersection = (bSplineEndConnectsIntersection && Lane.StartEntryId == 0)
+				|| (!bSplineEndConnectsIntersection && Lane.StartEntryId == 1);
+			if (bTowardsIntersection)
+			{
+				RedIncomingLanes.Add(LaneIdx);
+			}
+			else
+			{
+				RedOutgoingLanes.Add(LaneIdx);
+			}
+		}
+		for (int32 LaneIdx = BlueZone.LanesBegin; LaneIdx < BlueZone.LanesEnd; ++LaneIdx)
+		{
+			const FZoneLaneData& Lane = Storage.Lanes[LaneIdx];
+			const bool bTowardsIntersection = (bSplineEndConnectsIntersection && Lane.StartEntryId == 0)
+				|| (!bSplineEndConnectsIntersection && Lane.StartEntryId == 1);
+			if (bTowardsIntersection)
+			{
+				BlueIncomingLanes.Add(LaneIdx);
+			}
+			else
+			{
+				BlueOutgoingLanes.Add(LaneIdx);
+			}
+		}
+
+		TestEqual(TEXT("红框进向车道数应为 2"), RedIncomingLanes.Num(), 2);
+		TestEqual(TEXT("红框出向车道数应为 2"), RedOutgoingLanes.Num(), 2);
+		TestEqual(TEXT("蓝框进向车道数应为 3"), BlueIncomingLanes.Num(), 3);
+		TestEqual(TEXT("蓝框出向车道数应为 1"), BlueOutgoingLanes.Num(), 1);
+
+		const TSet<int32> ReachableFromRedIn = CollectReachableLanes(Storage, RedIncomingLanes);
+		for (const int32 BlueIn : BlueIncomingLanes)
+		{
+			TestTrue(TEXT("红框进向可达蓝框所有 3 条进向车道"), ReachableFromRedIn.Contains(BlueIn));
+		}
+
+		bool bReachedIntersectionLane = false;
+		const FZoneData& IntersectZone = Storage.Zones[0];
+		for (int32 LaneIdx = IntersectZone.LanesBegin; LaneIdx < IntersectZone.LanesEnd; ++LaneIdx)
+		{
+			if (ReachableFromRedIn.Contains(LaneIdx))
+			{
+				bReachedIntersectionLane = true;
+				break;
+			}
+		}
+		TestTrue(TEXT("红框进向经蓝框连通进路口内部车道"), bReachedIntersectionLane);
+
+		const TSet<int32> ReachableFromBlueOut = CollectReachableLanes(Storage, BlueOutgoingLanes);
+		for (const int32 RedOut : RedOutgoingLanes)
+		{
+			TestTrue(TEXT("蓝框出向可达红框所有 2 条出向车道"), ReachableFromBlueOut.Contains(RedOut));
+		}
+
+		// 改回 2进2出 时退化回 2 个 Zone
+		FRoadEdgeChannelizationOverride RevertOverride = Override;
+		RevertOverride.TargetEffectiveProfile = Profile2In2Out;
+		TArray<FZoneShapeSnapshot> Reverted;
+		TestTrue(TEXT("改回 2进2出 退化编译"),
+			FRoadChannelizationSplitter::CompileSnapshotsWithChannelization(
+				BaseSnapshots, TArray<FRoadEdgeChannelizationOverride>{ RevertOverride }, Reverted, Error));
+		TestEqual(TEXT("改回原配比后恢复为 2 个快照"), Reverted.Num(), 2);
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadChannelizationBothEndsCurvedTest,
+	"ZoneGraph.RoadNetworkRebuilder.ChannelizationBothEndsCurvedRoad",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadChannelizationBothEndsCurvedTest::RunTest(const FString& Parameters)
+{
+	const FZoneLaneProfile Profile2In2Out = MakeTestLaneProfile(2, 2, 350.0f);
+	const FZoneLaneProfile Profile3In1Out = MakeTestLaneProfile(3, 1, 350.0f);
+
+	TArray<FZoneShapeSnapshot> BaseSnapshots;
+	BaseSnapshots.Add(MakeOrthoIntersectionAt(FVector::ZeroVector, 1000.0f, Profile2In2Out, 0));
+
+	// 60m 弧线弯道连接路口 0 东边 (1000,0,0) 与路口 2 西边 (7000,0,0)
+	FZoneShapeSnapshot CurvedRoad;
+	CurvedRoad.ShapeType = FZoneShapeType::Spline;
+	CurvedRoad.ZoneIndex = 1;
+	CurvedRoad.LaneProfiles.Add(Profile2In2Out);
+
+	FZoneShapePoint C0(FVector(1000.0f, 0.0f, 0.0f));
+	C0.Type = FZoneShapePointType::Bezier;
+	C0.SetRotationFromForwardAndUp(FVector::ForwardVector, FVector::UpVector);
+	C0.TangentLength = 800.0f;
+
+	FZoneShapePoint C1(FVector(4000.0f, 700.0f, 0.0f));
+	C1.Type = FZoneShapePointType::AutoBezier;
+
+	FZoneShapePoint C2(FVector(7000.0f, 0.0f, 0.0f));
+	C2.Type = FZoneShapePointType::Bezier;
+	C2.SetRotationFromForwardAndUp(FVector::ForwardVector, FVector::UpVector);
+	C2.TangentLength = 800.0f;
+
+	CurvedRoad.Points = { C0, C1, C2 };
+	FZoneShapePoint::UpdateRotationAndTangent(CurvedRoad.Points, 1, false);
+	CurvedRoad.AdjustedPoints = CurvedRoad.Points;
+	BaseSnapshots.Add(MoveTemp(CurvedRoad));
+
+	BaseSnapshots.Add(MakeOrthoIntersectionAt(FVector(8000.0f, 0.0f, 0.0f), 1000.0f, Profile2In2Out, 2));
+
+	FRoadEdgeChannelizationOverride OverrideA;
+	OverrideA.IntersectionZoneIndex = 0;
+	OverrideA.EntryId = 0;
+	OverrideA.TargetEffectiveProfile = Profile3In1Out;
+
+	FRoadEdgeChannelizationOverride OverrideB;
+	OverrideB.IntersectionZoneIndex = 2;
+	OverrideB.EntryId = 2;
+	OverrideB.TargetEffectiveProfile = Profile3In1Out;
+
+	TArray<FZoneShapeSnapshot> Compiled;
+	FString Error;
+	TestTrue(TEXT("双端弯道同时渠化编译成功"),
+		FRoadChannelizationSplitter::CompileSnapshotsWithChannelization(
+			BaseSnapshots, TArray<FRoadEdgeChannelizationOverride>{ OverrideA, OverrideB }, Compiled, Error));
+	TestEqual(TEXT("双端拆分后快照数应为 7（A + 红框 + B + 两端各2段）"), Compiled.Num(), 7);
+	TestEqual(TEXT("路口 A 保持 ZoneIndex == 0"), Compiled[0].ZoneIndex, 0);
+	TestEqual(TEXT("红框中段保持 ZoneIndex == 1"), Compiled[1].ZoneIndex, 1);
+	TestEqual(TEXT("路口 B 保持 ZoneIndex == 2"), Compiled[2].ZoneIndex, 2);
+
+	FZoneGraphStorage Storage;
+	TestTrue(FString::Printf(TEXT("双端弯道 TryRebuild 应成功: %s"), *Error),
+		FRoadNetworkRebuilder::TryRebuild(Compiled, Storage, Error));
+	ZoneGraphRoadNetworkRebuilderTest::CheckStorageConsistency(*this, Storage);
+
+	// 校验路口 A（Entry 2/3）经红框 5 段能直接开进路口 B 内部
+	TArray<int32> IntersectionAIncoming;
+	for (int32 LaneIdx = Storage.Zones[0].LanesBegin; LaneIdx < Storage.Zones[0].LanesEnd; ++LaneIdx)
+	{
+		if (Storage.Lanes[LaneIdx].EndEntryId == 0)
+		{
+			IntersectionAIncoming.Add(LaneIdx);
+		}
+	}
+	TestTrue(TEXT("路口 A 存在流向东边路段内部车道"), IntersectionAIncoming.Num() > 0);
+	const TSet<int32> ReachableFromA = CollectReachableLanes(Storage, IntersectionAIncoming);
+
+	bool bReachedIntersectionB = false;
+	for (int32 LaneIdx = Storage.Zones[2].LanesBegin; LaneIdx < Storage.Zones[2].LanesEnd; ++LaneIdx)
+	{
+		if (ReachableFromA.Contains(LaneIdx))
+		{
+			bReachedIntersectionB = true;
+			break;
+		}
+	}
+	TestTrue(TEXT("路口 A 东行车流经弯道双端渠化 5 段完整连通至路口 B 内部"), bReachedIntersectionB);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoadChannelizationRejectsInvalidTest,
+	"ZoneGraph.RoadNetworkRebuilder.ChannelizationRejectsInvalidOverrides",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoadChannelizationRejectsInvalidTest::RunTest(const FString& Parameters)
+{
+	const FZoneLaneProfile Profile2In2Out = MakeTestLaneProfile(2, 2, 350.0f);
+	const FZoneLaneProfile Profile3In1Out = MakeTestLaneProfile(3, 1, 350.0f);
+
+	// 1. 过短道路（10m < 最小需求 18m）
+	TArray<FZoneShapeSnapshot> ShortSnapshots;
+	ShortSnapshots.Add(MakeOrthoIntersectionAt(FVector::ZeroVector, 1000.0f, Profile2In2Out, 0));
+
+	FZoneShapeSnapshot ShortRoad;
+	ShortRoad.ShapeType = FZoneShapeType::Spline;
+	ShortRoad.ZoneIndex = 1;
+	ShortRoad.LaneProfiles.Add(Profile2In2Out);
+	FZoneShapePoint S0(FVector(1000.0f, 0.0f, 0.0f));
+	FZoneShapePoint S1(FVector(2000.0f, 0.0f, 0.0f));
+	S0.Type = FZoneShapePointType::Sharp;
+	S1.Type = FZoneShapePointType::Sharp;
+	ShortRoad.Points = { S0, S1 };
+	ShortRoad.AdjustedPoints = ShortRoad.Points;
+	ShortSnapshots.Add(ShortRoad);
+
+	FRoadEdgeChannelizationOverride Override;
+	Override.IntersectionZoneIndex = 0;
+	Override.EntryId = 0;
+	Override.TargetEffectiveProfile = Profile3In1Out;
+
+	TArray<FZoneShapeSnapshot> OutCompiled;
+	FString Error;
+	TestFalse(TEXT("过短道路拒绝渠化拆分"),
+		FRoadChannelizationSplitter::CompileSnapshotsWithChannelization(
+			ShortSnapshots, TArray<FRoadEdgeChannelizationOverride>{ Override }, OutCompiled, Error));
+	TestTrue(TEXT("过短道路返回明确错误信息"), Error.Contains(TEXT("too short")));
+
+	// 2. 不兼容的单行配比
+	FRoadEdgeChannelizationOverride OneWayOverride = Override;
+	OneWayOverride.TargetEffectiveProfile = MakeTestLaneProfile(4, 0, 350.0f);
+	TestFalse(TEXT("单行道覆写被红框兼容性校验拦截"),
+		FRoadChannelizationSplitter::CompileSnapshotsWithChannelization(
+			ShortSnapshots, TArray<FRoadEdgeChannelizationOverride>{ OneWayOverride }, OutCompiled, Error));
+
+	// 3. 退化 2 点重合 Polygon 仍被 TryRebuild 拦截
+	FZoneShapeSnapshot DegeneratePoly;
+	DegeneratePoly.ShapeType = FZoneShapeType::Polygon;
+	DegeneratePoly.ZoneIndex = 0;
+	FZoneShapePoint D0(FVector::ZeroVector);
+	D0.Type = FZoneShapePointType::LaneProfile;
+	D0.TangentLength = Profile2In2Out.GetLanesTotalWidth() * 0.5f;
+	FZoneShapePoint D1(FVector(2.0f, 0.0f, 0.0f));
+	D1.Type = FZoneShapePointType::LaneProfile;
+	D1.TangentLength = Profile2In2Out.GetLanesTotalWidth() * 0.5f;
+	DegeneratePoly.Points = { D0, D1 };
+	DegeneratePoly.AdjustedPoints = DegeneratePoly.Points;
+	DegeneratePoly.LaneProfiles = { Profile2In2Out, Profile2In2Out };
+	DegeneratePoly.SlotTypes.SetNum(2);
+
+	FZoneGraphStorage DummyStorage;
+	TestFalse(TEXT("两点几乎重合的退化 2 点 Polygon 被 TryRebuild 拒绝"),
+		FRoadNetworkRebuilder::TryRebuild(TArray<FZoneShapeSnapshot>{ DegeneratePoly }, DummyStorage, Error));
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDefaultIniLaneProfileFamiliesTest,
+	"ZoneGraph.RoadNetworkRebuilder.DefaultIniLaneProfileFamiliesAreComplete",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FDefaultIniLaneProfileFamiliesTest::RunTest(const FString& Parameters)
+{
+	const UZoneGraphSettings* Settings = GetDefault<UZoneGraphSettings>();
+	if (!TestNotNull(TEXT("UZoneGraphSettings 可访问"), Settings))
+	{
+		return false;
+	}
+
+	const TArray<FZoneLaneProfile>& Profiles = Settings->GetLaneProfiles();
+	TMap<FName, const FZoneLaneProfile*> ByName;
+	TSet<FGuid> SeenIDs;
+	for (const FZoneLaneProfile& Profile : Profiles)
+	{
+		TestTrue(FString::Printf(TEXT("预设 %s GUID 唯一且有效"), *Profile.Name.ToString()),
+			Profile.ID.IsValid() && !SeenIDs.Contains(Profile.ID));
+		SeenIDs.Add(Profile.ID);
+		ByName.Add(Profile.Name, &Profile);
+	}
+
+	auto VerifyBidirectionalFamily = [this, &ByName](const TCHAR* FamilyLabel, std::initializer_list<const TCHAR*> Names, const float ExpectedWidthCm)
+	{
+		TArray<const FZoneLaneProfile*> Family;
+		for (const TCHAR* Name : Names)
+		{
+			const FZoneLaneProfile* const* Found = ByName.Find(FName(Name));
+			if (!TestNotNull(FString::Printf(TEXT("[%s] 预设 %s 存在于 DefaultPlugins.ini"), FamilyLabel, Name), Found))
+			{
+				return;
+			}
+			TestTrue(FString::Printf(TEXT("[%s] 预设 %s 总宽应为 %.0f cm"), FamilyLabel, Name, ExpectedWidthCm),
+				FMath::IsNearlyEqual((*Found)->GetLanesTotalWidth(), ExpectedWidthCm, 0.5f));
+			Family.Add(*Found);
+		}
+
+		for (const FZoneLaneProfile* A : Family)
+		{
+			for (const FZoneLaneProfile* B : Family)
+			{
+				FString Reason;
+				TestTrue(FString::Printf(TEXT("[%s] %s <-> %s 应可双向渠化互切"),
+						FamilyLabel, *A->Name.ToString(), *B->Name.ToString()),
+					FRoadChannelizationSplitter::IsProfileCompatibleWithFixedRoad(*A, *B, 1.0f, &Reason));
+			}
+		}
+	};
+
+	VerifyBidirectionalFamily(TEXT("10.5m 3x350"), { TEXT("2↑+1↓"), TEXT("1↑+2↓ 350") }, 1050.0f);
+	VerifyBidirectionalFamily(TEXT("13.0m 4x325"), { TEXT("2↑+2↓ 325"), TEXT("3↑+1↓ 325"), TEXT("1↑+3↓ 325") }, 1300.0f);
+	VerifyBidirectionalFamily(TEXT("14.0m 4x350"), { TEXT("2↑+2↓ 350"), TEXT("3↑+1↓ 350"), TEXT("1↑+3↓ 350") }, 1400.0f);
+	VerifyBidirectionalFamily(TEXT("17.5m 5x350"), { TEXT("3↑+2↓"), TEXT("2↑+3↓"), TEXT("4↑+1↓ 350"), TEXT("1↑+4↓ 350") }, 1750.0f);
+	VerifyBidirectionalFamily(TEXT("21.0m 6x350"), { TEXT("3↑+3↓ 350"), TEXT("4↑+2↓ 350"), TEXT("2↑+4↓ 350"), TEXT("5↑+1↓ 350"), TEXT("1↑+5↓ 350") }, 2100.0f);
+	VerifyBidirectionalFamily(TEXT("22.0m 6lane"), { TEXT("3↑+3↓"), TEXT("4↑+2↓ 22m"), TEXT("2↑+4↓ 22m"), TEXT("5↑+1↓ 22m"), TEXT("1↑+5↓ 22m") }, 2200.0f);
+	VerifyBidirectionalFamily(TEXT("28.0m 8x350"), { TEXT("4↑+4↓"), TEXT("5↑+3↓ 350"), TEXT("3↑+5↓ 350"), TEXT("6↑+2↓ 350"), TEXT("2↑+6↓ 350") }, 2800.0f);
+
+	// 验证同宽 22.00m 但不同车道数的 2↑+2↓ 550 与 3↑+3↓ 互相排斥；14.00m 双向排斥 4↑/4↓ 单行
+	const FZoneLaneProfile* const* P6Lane22m = ByName.Find(FName(TEXT("3↑+3↓")));
+	const FZoneLaneProfile* const* P4Lane550 = ByName.Find(FName(TEXT("2↑+2↓ 550")));
+	if (TestNotNull(TEXT("存在 3↑+3↓"), P6Lane22m) && TestNotNull(TEXT("存在 2↑+2↓ 550"), P4Lane550))
+	{
+		TestFalse(TEXT("22m 6车道家族严禁混入 4车道 550"),
+			FRoadChannelizationSplitter::IsProfileCompatibleWithFixedRoad(**P6Lane22m, **P4Lane550, 1.0f, nullptr));
+	}
+
+	const FZoneLaneProfile* const* P2In2Out = ByName.Find(FName(TEXT("2↑+2↓ 350")));
+	const FZoneLaneProfile* const* P4Down = ByName.Find(FName(TEXT("4↓ 350")));
+	if (TestNotNull(TEXT("存在 2↑+2↓ 350"), P2In2Out) && TestNotNull(TEXT("存在 4↓ 350"), P4Down))
+	{
+		TestFalse(TEXT("14m 双向红框严禁混入 4↓ 350 单行"),
+			FRoadChannelizationSplitter::IsProfileCompatibleWithFixedRoad(**P2In2Out, **P4Down, 1.0f, nullptr));
+	}
+
 	return true;
 }
 

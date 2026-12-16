@@ -1188,4 +1188,7 @@ struct ZONEGRAPH_API FZoneShapeSnapshot
 	bool SetLaneProfileForEntry(int32 EntryId, const FZoneLaneProfile& Profile);
 	bool SetSlotTypeForEntry(int32 EntryId, int32 SlotIndex, FZoneLaneSlotType Type);
 	bool SetSlotTurnMaskForEntry(int32 EntryId, int32 SlotIndex, int32 TurnMask);
+
+	/** 是否为 2 点 LaneProfile 组成的路段过渡多边形（而非 >=3 边的路口多边形）。 */
+	bool IsTransitionPolygon() const;
 };

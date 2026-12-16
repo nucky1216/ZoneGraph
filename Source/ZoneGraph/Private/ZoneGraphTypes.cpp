@@ -437,6 +437,16 @@ bool FZoneShapeSnapshot::SetSlotTurnMaskForEntry(const int32 EntryId, const int3
 	return Slot != nullptr && Slot->SetAllowedTurns(TurnMask);
 }
 
+bool FZoneShapeSnapshot::IsTransitionPolygon() const
+{
+	const TArray<FZoneShapePoint>& ActivePoints = (AdjustedPoints.Num() == Points.Num() && AdjustedPoints.Num() > 0)
+		? AdjustedPoints : Points;
+	return ShapeType == FZoneShapeType::Polygon
+		&& ActivePoints.Num() == 2
+		&& ActivePoints[0].Type == FZoneShapePointType::LaneProfile
+		&& ActivePoints[1].Type == FZoneShapePointType::LaneProfile;
+}
+
 float FZoneGraphBuildSettings::GetLaneTessellationTolerance(const FZoneGraphTagMask LaneTags) const
 {
 	float Tolerance = CommonTessellationTolerance;

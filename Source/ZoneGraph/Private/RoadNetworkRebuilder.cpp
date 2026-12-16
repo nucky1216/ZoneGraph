@@ -181,8 +181,13 @@ namespace
 			}
 			else if (Snapshot.ShapeType == FZoneShapeType::Polygon)
 			{
-				if (NumPoints < 3 || NumPoints > MAX_uint16 || Snapshot.LaneProfiles.Num() != NumPoints
-					|| Snapshot.SlotTypes.IsEmpty())
+				const bool bValidTwoPointTransition = (NumPoints == 2)
+					&& Snapshot.Points[0].Type == FZoneShapePointType::LaneProfile
+					&& Snapshot.Points[1].Type == FZoneShapePointType::LaneProfile
+					&& FVector::DistSquared(Snapshot.AdjustedPoints[0].Position, Snapshot.AdjustedPoints[1].Position) > FMath::Square(10.0f);
+
+				if ((NumPoints < 3 && !bValidTwoPointTransition) || NumPoints > MAX_uint16
+					|| Snapshot.LaneProfiles.Num() != NumPoints || Snapshot.SlotTypes.IsEmpty())
 				{
 					return Fail(TEXT("polygon points, lane profiles, or slot arrays are incomplete"));
 				}
