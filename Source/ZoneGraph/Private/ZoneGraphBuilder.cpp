@@ -54,6 +54,11 @@ void FZoneGraphBuilder::RegisterZoneShapeComponent(UZoneShapeComponent& ShapeCom
 {
 	// TODO: Move the builder into editor. This call is guarded editor only at call site already.
 #if WITH_EDITOR
+	if (ShapeComponentToIndex.Contains(&ShapeComp))
+	{
+		OnZoneShapeComponentChanged(ShapeComp);
+		return;
+	}
 	// TODO: we could potentially separate out automatic building logic, and use object iterator to get all relevant data instead.
 	// Add to list
 	int32 Index = ShapeComponentsFreeList.IsEmpty() ? ShapeComponents.AddDefaulted() : ShapeComponentsFreeList.Pop();
@@ -127,7 +132,10 @@ uint32 FZoneGraphBuilder::CalculateCombinedShapeHash(const AZoneGraphData& ZoneG
 	// Combine all included component hashes
 	for (const FZoneGraphBuilderRegisteredComponent& Registered : ShapeComponents)
 	{
-		if (Registered.Component && Registered.Component->GetComponentLevel() == CurrentLevel)
+		if (IsValid(Registered.Component)
+			&& IsValid(Registered.Component->GetOwner())
+			&& !Registered.Component->GetOwner()->IsActorBeingDestroyed()
+			&& Registered.Component->GetComponentLevel() == CurrentLevel)
 		{
 			CombinedHash = HashCombine(CombinedHash, Registered.ShapeHash);
 		}
@@ -530,7 +538,10 @@ void FZoneGraphBuilder::Build(AZoneGraphData& ZoneGraphData)
 	// Tessellate Zones
 	for (FZoneGraphBuilderRegisteredComponent& Registered : ShapeComponents)
 	{
-		if (Registered.Component && Registered.Component->GetComponentLevel() == CurrentLevel)
+		if (IsValid(Registered.Component)
+			&& IsValid(Registered.Component->GetOwner())
+			&& !Registered.Component->GetOwner()->IsActorBeingDestroyed()
+			&& Registered.Component->GetComponentLevel() == CurrentLevel)
 		{
 			const int32 ZoneIndexBefore = ZoneStorage.Zones.Num();
 			ShapeSnapshots.Add(MakeShapeSnapshot(*Registered.Component));

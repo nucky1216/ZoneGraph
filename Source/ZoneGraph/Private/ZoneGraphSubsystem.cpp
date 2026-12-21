@@ -49,6 +49,19 @@ void UZoneGraphSubsystem::Deinitialize()
 	OnRequestRebuildHandle.Reset();
 #endif
 
+	{
+		FScopeLock Lock(&DataRegistrationSection);
+		for (FRegisteredZoneGraphData& RegisteredData : RegisteredZoneGraphData)
+		{
+			if (RegisteredData.bInUse && IsValid(RegisteredData.ZoneGraphData))
+			{
+				RegisteredData.ZoneGraphData->OnUnregistered();
+			}
+		}
+		RegisteredZoneGraphData.Reset();
+		ZoneGraphDataFreeList.Reset();
+	}
+
 	bInitialized = false;
 }
 
@@ -174,13 +187,28 @@ void UZoneGraphSubsystem::RegisterZoneGraphDataInstances()
 {
 	UWorld* World = GetWorld();
 
-	// Make sure all data is registered.
+	// Make sure all data is registered, including instances left with stale bRegistered=true after MAP REBUILD / CleanupWorld.
 	for (TActorIterator<AZoneGraphData> It(World); It; ++It)
 	{
 		AZoneGraphData* ZoneGraphData = (*It);
-		if (ZoneGraphData != nullptr && IsValidChecked(ZoneGraphData) == true && ZoneGraphData->IsRegistered() == false)
+		if (ZoneGraphData != nullptr && IsValidChecked(ZoneGraphData) == true && !ZoneGraphData->IsActorBeingDestroyed())
 		{
-			RegisterZoneGraphData(*ZoneGraphData);
+			const bool bTrackedHere = RegisteredZoneGraphData.ContainsByPredicate(
+				[ZoneGraphData](const FRegisteredZoneGraphData& Item)
+				{
+					return Item.bInUse && Item.ZoneGraphData == ZoneGraphData;
+				});
+			if (!bTrackedHere)
+			{
+				if (ZoneGraphData->IsRegistered())
+				{
+					UE_LOG(LogZoneGraph, Warning,
+						TEXT("ZoneGraphData '%s' retained stale bRegistered=true after world rebuild; resetting and re-registering."),
+						*ZoneGraphData->GetName());
+					ZoneGraphData->OnUnregistered();
+				}
+				RegisterZoneGraphData(*ZoneGraphData);
+			}
 		}
 	}
 }
@@ -263,6 +291,45 @@ void UZoneGraphSubsystem::SpawnMissingZoneGraphData()
 void UZoneGraphSubsystem::RebuildGraph(const bool bForceRebuild)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UZoneGraphSubsystem::RebuildGraph);
+
+	// 同步兜底：防止 MAP REBUILD / CleanupWorld 重建子系统后丢失已存在的 ZoneShapeComponent 或残留已销毁组件
+	if (UWorld* World = GetWorld())
+	{
+		TArray<UZoneShapeComponent*> StaleComponents;
+		for (const FZoneGraphBuilderRegisteredComponent& Registered : Builder.GetRegisteredZoneShapeComponents())
+		{
+			UZoneShapeComponent* Comp = Registered.Component;
+			if (Comp != nullptr)
+			{
+				const AActor* Owner = Comp->GetOwner();
+				if (!IsValid(Comp) || !IsValid(Owner) || Owner->IsActorBeingDestroyed() || Comp->GetWorld() != World || !Comp->IsRegistered())
+				{
+					StaleComponents.Add(Comp);
+				}
+			}
+		}
+		for (UZoneShapeComponent* StaleComp : StaleComponents)
+		{
+			Builder.UnregisterZoneShapeComponent(*StaleComp);
+		}
+
+		for (TActorIterator<AActor> It(World); It; ++It)
+		{
+			AActor* Actor = *It;
+			if (!IsValid(Actor) || Actor->IsActorBeingDestroyed())
+			{
+				continue;
+			}
+			TInlineComponentArray<UZoneShapeComponent*> ShapeComps(Actor);
+			for (UZoneShapeComponent* ShapeComp : ShapeComps)
+			{
+				if (IsValid(ShapeComp) && ShapeComp->IsRegistered())
+				{
+					Builder.RegisterZoneShapeComponent(*ShapeComp);
+				}
+			}
+		}
+	}
 
 	// Make sure we have zone graph data for each world which has splines.
 	UnregisterStaleZoneGraphDataInstances();
